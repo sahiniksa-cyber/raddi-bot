@@ -1,0 +1,125 @@
+'use strict';
+
+// Human Handoff service against REAL PostgreSQL (PGlite + production migrations).
+// Two synthetic tenants prove isolation; nothing here is store-specific.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createRealDb, seedTenant, seedConversation } = require('./helpers/pg-real');
+const H = require('../src/services/handoff/handoff-service');
+
+let database; let tenantA; let tenantB; let convA; let convA2; let convB;
+
+test.before(async () => {
+  database = await createRealDb();
+  tenantA = await seedTenant(database);
+  tenantB = await seedTenant(database);
+  convA = await seedConversation(database, tenantA, '966500000001@s.whatsapp.net');
+  convA2 = await seedConversation(database, tenantA, '966500000002@s.whatsapp.net');
+  convB = await seedConversation(database, tenantB, '966500000001@s.whatsapp.net');
+});
+test.after(async () => { await database?.close(); });
+
+async function pausedUntil(convId, userId) {
+  const r = await database.query('SELECT escalated_until FROM conversations WHERE id = $1 AND user_id = $2', [convId, userId]);
+  return r.rows[0]?.escalated_until || null;
+}
+
+test('openHandoff creates ONE open record and pauses ONLY that conversation', async () => {
+  const r = await H.openHandoff({ database, userId: tenantA, conversationId: convA, sender: 's', reason: H.REASONS.KNOWLEDGE_GAP, question: 'هل يوجد ضمان؟' });
+  assert.equal(r.ok, true);
+  assert.equal(r.created, true);
+  assert.ok(await pausedUntil(convA, tenantA), 'conversation A paused');
+  assert.equal(await pausedUntil(convA2, tenantA), null, 'sibling conversation untouched');
+  assert.equal(await pausedUntil(convB, tenantB), null, 'other tenant untouched');
+});
+
+test('a second trigger extends the same open handoff (no duplicate, no spam)', async () => {
+  const r = await H.openHandoff({ database, userId: tenantA, conversationId: convA, sender: 's', reason: H.REASONS.UNVERIFIED_CLAIM, question: 'كم مدة الضمان؟' });
+  assert.equal(r.created, false);
+  const rows = (await database.query(`SELECT question FROM conversation_handoffs WHERE user_id = $1 AND conversation_id = $2 AND status = 'open'`, [tenantA, convA])).rows;
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].question, /هل يوجد ضمان؟ \| كم مدة الضمان؟/);
+});
+
+test('listHandoffs is tenant-scoped and carries the Arabic reason label', async () => {
+  await H.openHandoff({ database, userId: tenantB, conversationId: convB, sender: 's', reason: H.REASONS.CUSTOMER_REQUEST, question: 'ابي موظف' });
+  const a = await H.listHandoffs({ database, userId: tenantA });
+  const b = await H.listHandoffs({ database, userId: tenantB });
+  assert.equal(a.length, 1);
+  assert.equal(b.length, 1);
+  assert.equal(a[0].conversation_id, convA);
+  assert.equal(a[0].reason_label, H.REASON_LABELS_AR.knowledge_gap);
+  assert.ok(!a.some(h => h.conversation_id === convB));
+});
+
+test('ai_unavailable does NOT pause (the AI is already down; recovery must stay possible)', async () => {
+  const r = await H.openHandoff({ database, userId: tenantA, conversationId: convA2, sender: 's', reason: H.REASONS.AI_UNAVAILABLE, question: 'x' });
+  assert.equal(r.pausesAi, false);
+  assert.equal(await pausedUntil(convA2, tenantA), null);
+});
+
+test('a tenant can opt out of pausing (handoffPausesAi:false)', async () => {
+  const c = await seedConversation(database, tenantA, '966500000099@s.whatsapp.net');
+  const r = await H.openHandoff({ database, userId: tenantA, conversationId: c, reason: H.REASONS.KNOWLEDGE_GAP, config: { handoffPausesAi: false } });
+  assert.equal(r.pausesAi, false);
+  assert.equal(await pausedUntil(c, tenantA), null);
+});
+
+test('markHandoffAnswered keeps the pause; resolveHandoff lifts it — tenant-scoped', async () => {
+  const answered = await H.markHandoffAnswered({ database, userId: tenantA, conversationId: convA, by: 'owner_phone', answer: 'الضمان سنة' });
+  assert.equal(answered.updated, 1);
+  assert.ok(await pausedUntil(convA, tenantA), 'still paused while the human is talking');
+
+  // Tenant B cannot resolve tenant A's handoff even with the right conversation id.
+  const cross = await H.resolveHandoff({ database, userId: tenantB, conversationId: convA });
+  assert.equal(cross.updated, 0);
+
+  const resolved = await H.resolveHandoff({ database, userId: tenantA, conversationId: convA, by: 'dashboard' });
+  assert.equal(resolved.updated, 1);
+  assert.equal(await pausedUntil(convA, tenantA), null, 'AI handed back');
+  const row = (await database.query(`SELECT status, staff_answer FROM conversation_handoffs WHERE user_id = $1 AND conversation_id = $2 ORDER BY id DESC LIMIT 1`, [tenantA, convA])).rows[0];
+  assert.equal(row.status, 'resolved');
+  assert.equal(row.staff_answer, 'الضمان سنة');
+});
+
+test('after resolution a new episode can open again (partial unique index)', async () => {
+  const r = await H.openHandoff({ database, userId: tenantA, conversationId: convA, reason: H.REASONS.KNOWLEDGE_GAP, question: 'سؤال جديد' });
+  assert.equal(r.created, true);
+});
+
+test('per-conversation AI switch: disabling keeps it off even when a handoff resolves', async () => {
+  await H.setConversationAi({ database, userId: tenantA, conversationId: convA, enabled: false });
+  assert.equal(await H.isConversationAiDisabled({ database, userId: tenantA, conversationId: convA }), true);
+  assert.equal(await H.isConversationAiDisabled({ database, userId: tenantB, conversationId: convA }), false, 'other tenant sees nothing');
+  await H.resolveHandoff({ database, userId: tenantA, conversationId: convA });
+  assert.ok(await pausedUntil(convA, tenantA), 'resolve must not clear the pause of a manually disabled conversation');
+  await H.setConversationAi({ database, userId: tenantA, conversationId: convA, enabled: true });
+  assert.equal(await H.isConversationAiDisabled({ database, userId: tenantA, conversationId: convA }), false);
+  assert.equal(await pausedUntil(convA, tenantA), null);
+});
+
+test('findOverdueHandoffs honours the tenant SLA and reminds only once per window', async () => {
+  const c = await seedConversation(database, tenantB, '966500000777@s.whatsapp.net');
+  await database.query(`INSERT INTO bot_configs (user_id, config) VALUES ($1, '{"handoffSlaMinutes": 10}'::jsonb)
+                        ON CONFLICT (user_id) DO UPDATE SET config = EXCLUDED.config`, [tenantB]);
+  await H.openHandoff({ database, userId: tenantB, conversationId: c, reason: H.REASONS.KNOWLEDGE_GAP, question: 'متى يوصل؟' });
+  await database.query(`UPDATE conversation_handoffs SET created_at = NOW() - INTERVAL '15 minutes' WHERE user_id = $1 AND conversation_id = $2`, [tenantB, c]);
+  let overdue = await H.findOverdueHandoffs({ database });
+  const mine = overdue.find(h => h.conversation_id === c);
+  assert.ok(mine, 'overdue after 15m with a 10m SLA');
+  assert.equal(mine.sla_minutes, 10);
+  await H.markSlaReminded({ database, userId: tenantB, handoffId: mine.id });
+  overdue = await H.findOverdueHandoffs({ database });
+  assert.ok(!overdue.find(h => h.conversation_id === c), 'not reminded twice in the same window');
+});
+
+test('buildConversationDigest gives staff the last turns, compact', () => {
+  const d = H.buildConversationDigest([
+    { role: 'user', content: 'السلام عليكم' },
+    { role: 'assistant', content: 'وعليكم السلام' },
+    { role: 'user', content: 'عندي مشكلة في الاشتراك' },
+  ]);
+  assert.match(d, /العميل: عندي مشكلة في الاشتراك/);
+  assert.match(d, /البوت: وعليكم السلام/);
+});

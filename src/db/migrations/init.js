@@ -1141,6 +1141,85 @@ const statements = [
 
   `CREATE INDEX IF NOT EXISTS idx_whatsapp_history_search_user_phone
     ON whatsapp_history_search_index (user_id, normalized_phone)`,
+
+  // ── Added 2026-11-26 (platform rebuild): Human Handoff. One record per
+  //    "this conversation needs a human" episode, with reason, the customer's
+  //    question and a digest for staff. At most ONE open per conversation.
+  //    Additive only — no existing table/column changes behaviour.
+  `CREATE TABLE IF NOT EXISTS conversation_handoffs (
+    id BIGSERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    conversation_id UUID NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT 'whatsapp',
+    sender TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    question TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status TEXT NOT NULL DEFAULT 'open',
+    pauses_ai BOOLEAN NOT NULL DEFAULT TRUE,
+    staff_answer TEXT NOT NULL DEFAULT '',
+    resolved_by TEXT NOT NULL DEFAULT '',
+    sla_reminder_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    answered_at TIMESTAMPTZ,
+    resolved_at TIMESTAMPTZ,
+    sla_reminded_at TIMESTAMPTZ
+  )`,
+
+  `CREATE UNIQUE INDEX IF NOT EXISTS conversation_handoffs_one_open_idx
+    ON conversation_handoffs (user_id, conversation_id) WHERE status = 'open'`,
+
+  `CREATE INDEX IF NOT EXISTS conversation_handoffs_user_status_idx
+    ON conversation_handoffs (user_id, status, created_at DESC)`,
+
+  // Per-conversation manual AI switch (dashboard). NULL/false = AI allowed.
+  `ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ai_disabled BOOLEAN NOT NULL DEFAULT FALSE`,
+
+  // Knowledge candidates: staff answers proposed for the knowledge base. They
+  // are NEVER used by the AI until a human approves them (status='approved').
+  `CREATE TABLE IF NOT EXISTS knowledge_candidates (
+    id BIGSERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'handoff',
+    handoff_id BIGINT,
+    conversation_id UUID,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reviewed_at TIMESTAMPTZ,
+    reviewed_by TEXT NOT NULL DEFAULT ''
+  )`,
+
+  `CREATE INDEX IF NOT EXISTS knowledge_candidates_user_status_idx
+    ON knowledge_candidates (user_id, status, created_at DESC)`,
+
+  // Shadow mode: AI drafts generated but NOT sent, kept for side-by-side
+  // comparison with what the human actually answered.
+  `CREATE TABLE IF NOT EXISTS ai_shadow_drafts (
+    id BIGSERIAL PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    conversation_id UUID NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT 'whatsapp',
+    customer_text TEXT NOT NULL DEFAULT '',
+    draft TEXT NOT NULL DEFAULT '',
+    decision TEXT NOT NULL DEFAULT 'answer',
+    audit JSONB NOT NULL DEFAULT '{}'::jsonb,
+    human_reply TEXT,
+    human_replied_at TIMESTAMPTZ,
+    similarity REAL,
+    verdict TEXT,
+    latency_ms INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+
+  `CREATE INDEX IF NOT EXISTS ai_shadow_drafts_user_time_idx
+    ON ai_shadow_drafts (user_id, created_at DESC)`,
+
+  `CREATE INDEX IF NOT EXISTS ai_shadow_drafts_conv_pending_idx
+    ON ai_shadow_drafts (user_id, conversation_id, created_at DESC) WHERE human_reply IS NULL`,
 ];
 
 async function migrate() {
