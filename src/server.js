@@ -387,6 +387,7 @@ function createApp() {
   app.use(createAdminRoutes(routeDeps));
   app.use(createBillingRoutes(routeDeps));
   app.get('/billing', requireAuth, (req, res) => res.sendFile(path.join(process.cwd(), 'dashboard', 'billing.html')));
+  app.get('/care', requireAuth, (req, res) => res.sendFile(path.join(process.cwd(), 'dashboard', 'care.html')));
   app.get('/', requireAuth, createBillingAccessGate({ settings: billingSettings }), (req, res, next) => next());
   app.use(createDashboardRoutes(routeDeps));
   app.use('/api', createBillingApiGate({ settings: billingSettings }));
