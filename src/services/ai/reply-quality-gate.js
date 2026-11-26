@@ -379,8 +379,17 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
     } catch (_) { /* grounding must never throw */ }
   }
 
+  // Dual / unit words carry a number: «يومين» = 2 days, «ساعة» = 1 hour… so
+  // «من يومين إلى 4 أيام» is supported by the store's «2-4 أيام» (live
+  // benchmark 2026-11-26: blocked a correct answer on 3 models).
+  const WORD_DURATION_VALUE = {
+    يوم: 'days:1', يومين: 'days:2', ساعه: 'hours:1', ساعتين: 'hours:2', شهر: 'months:1', شهرين: 'months:2',
+    سنه: 'years:1', سنتين: 'years:2', اسبوع: 'days:7', اسبوعين: 'days:14',
+  };
   for (const duration of extractWordDurationClaims(reply)) {
     const attributed = isAttributedCustomerClaim(reply, customerText, duration);
+    const numericEquivalent = WORD_DURATION_VALUE[duration];
+    if (numericEquivalent && evidenceClaims.has(numericEquivalent)) continue;
     if (!evidenceWordDurations.has(duration) && !attributed) {
       issues.push({ type: 'unsupported_duration', value: duration });
     }

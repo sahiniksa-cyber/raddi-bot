@@ -125,3 +125,9 @@ test('«زي ما قلت» confirms (not refuses) the customer\'s figure', () =>
   assert.ok(findUnsupportedFacts('المسك سعره 80 ريال زي ما قلت', { config, customerText: 'المسك كان بـ 80؟' }).length > 0);
   assert.deepEqual(findUnsupportedFacts('سعر 80 ريال مو موجود عندي، المسك 120 ريال', { config, customerText: 'المسك بـ 80؟' }), []);
 });
+
+test('«من يومين إلى 4 أيام» is supported by a store range «2-4 أيام»; «سنتين» warranty is not', () => {
+  const config = { autoReplyKeywords: { 'الشحن': 'الشحن خلال 2-4 أيام عمل' } };
+  assert.deepEqual(findUnsupportedFacts('التوصيل ياخذ من يومين إلى 4 أيام عمل', { config, customerText: 'كم التوصيل' }), []);
+  assert.ok(findUnsupportedFacts('الضمان سنتين', { config, customerText: 'فيه ضمان' }).length > 0);
+});
