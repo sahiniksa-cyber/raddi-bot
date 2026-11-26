@@ -45,7 +45,7 @@ const { loadActiveLearnedReplies } = require('../services/learning/owner-reply-l
 const { checkMessageQuota } = require('../services/billing/message-quota');
 const { getPlatformSetting } = require('../services/platform/platform-settings');
 const { installProcessSafetyNet } = require('../runtime/process-safety');
-const { customerRequestedEscalation } = require('../services/ai/reply-validator');
+const { customerRequestedEscalation, detectEscalationIntent } = require('../services/ai/reply-validator');
 const { compactQualityGateAudit } = require('../services/ai/reply-quality-gate');
 const {
   loadConversationState,
@@ -1337,7 +1337,7 @@ async function processAiReply(job) {
     let orderLookup = null;
     try {
       const lastBot = [...history].reverse().find(m => m.role === 'assistant');
-      const expectingRef = /رقمs*(?:طلبك|الطلب|الطلبية|طلبيتك|الاوردر)/.test(String(lastBot?.content || ''));
+      const expectingRef = /رقم\s*(?:طلبك|الطلب|الطلبية|طلبيتك|الاوردر)/.test(String(lastBot?.content || ''));
       const refInText = extractOrderRef(text, { expectingRef });
       if (refInText || detectOrderIntent(text)) {
         const orderRef = refInText || customerProfile?.last_order_ref || null;
@@ -1633,7 +1633,7 @@ async function processAiReply(job) {
       const reason = commerceDown ? HANDOFF_REASONS.COMMERCE_UNAVAILABLE
         : (qa.hardFallback === true || (Array.isArray(qa.unsupportedClaims) && qa.unsupportedClaims.length))
         ? HANDOFF_REASONS.UNVERIFIED_CLAIM
-        : customerRequestedEscalation(text) ? HANDOFF_REASONS.CUSTOMER_REQUEST
+        : (customerRequestedEscalation(text) || detectEscalationIntent(text)) ? HANDOFF_REASONS.CUSTOMER_REQUEST
           : escalationPolicyMatched ? HANDOFF_REASONS.POLICY_RULE
             : HANDOFF_REASONS.AI_ESCALATION;
       const handoff = await openHandoff({
