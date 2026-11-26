@@ -1659,6 +1659,16 @@ async function processAiReply(job) {
           conversationId: payload.conversationId,
           error: err,
         }).catch(() => {});
+        // The questions are NOT answered — put them in front of a human.
+        await openHandoff({
+          userId: payload.userId,
+          conversationId: payload.conversationId,
+          sender: payload.sender || '',
+          reason: HANDOFF_REASONS.AI_UNAVAILABLE,
+          question: String(payload.text || '').slice(0, 500),
+          details: { error: String(err?.message || err).slice(0, 300), attempts: attempts + 1 },
+          config,
+        }).catch(() => {});
 
         logger.warn('fallback', 'AI exhausted retries — sent ai_failure_fallback', {
           attempts,

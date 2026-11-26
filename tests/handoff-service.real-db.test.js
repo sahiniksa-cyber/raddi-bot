@@ -123,3 +123,22 @@ test('buildConversationDigest gives staff the last turns, compact', () => {
   assert.match(d, /العميل: عندي مشكلة في الاشتراك/);
   assert.match(d, /البوت: وعليكم السلام/);
 });
+
+test('expired unanswered customer messages are retired AND put in front of a human (real DB)', async () => {
+  const { expireStaleQueuedMessages } = require('../src/workers/ai-recovery');
+  const c = await seedConversation(database, tenantB, '966500000555@s.whatsapp.net');
+  for (const body of ['السلام عليكم', 'وين طلبي؟']) {
+    await database.query(
+      `INSERT INTO messages (conversation_id, user_id, sender, direction, role, content, status, created_at)
+       VALUES ($1, $2, '966500000555@s.whatsapp.net', 'inbound', 'user', $3, 'queued_for_ai', NOW() - INTERVAL '2 hours')`,
+      [c, tenantB, body],
+    );
+  }
+  const r = await expireStaleQueuedMessages({ database, maxAgeMs: 30 * 60 * 1000 });
+  assert.ok(r.expired >= 2);
+  const h = (await database.query(`SELECT reason, status, pauses_ai FROM conversation_handoffs WHERE user_id = $1 AND conversation_id = $2`, [tenantB, c])).rows;
+  assert.equal(h.length, 1, 'one handoff per conversation, not per message');
+  assert.equal(h[0].reason, 'unanswered_expired');
+  assert.equal(h[0].status, 'open');
+  assert.equal(h[0].pauses_ai, false);
+});
