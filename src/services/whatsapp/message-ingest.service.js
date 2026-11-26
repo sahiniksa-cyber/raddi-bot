@@ -9,6 +9,7 @@ const promptEditService = require('../prompt-edit/prompt-edit.service');
 const { claimGroupAction } = require('./group-action-dedup');
 const { isCustomerBlocked } = require('./do-not-reply');
 const { isAutoReplyEnabled } = require('../bot/auto-reply-control');
+const { recordHumanAnswer } = require('../handoff/handoff-service');
 
 // Builds an AIClient bound to a merchant's config — used by the prompt-edit
 // handler to smart-merge edits. Lazy-required to avoid a heavy import on the
@@ -827,6 +828,14 @@ class MessageIngestService {
       }
     } catch (e) {
       this.logger?.warn?.('owner-pause', `failed to set pause: ${e.message}`);
+    }
+
+    // The owner answered from the phone: mark the open Human Handoff answered
+    // and propose the answer as a (pending-review) knowledge candidate.
+    if (saved?.conversationId && String(text || '').trim()) {
+      await recordHumanAnswer({
+        database: this.db, userId, conversationId: saved.conversationId, answer: text, by: 'owner_phone',
+      }).catch(() => {});
     }
 
     return {

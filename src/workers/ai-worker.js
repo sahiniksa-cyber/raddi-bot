@@ -24,6 +24,7 @@ const {
   isConversationAiDisabled,
   buildConversationDigest,
 } = require('../services/handoff/handoff-service');
+const { loadApprovedKnowledge } = require('../services/handoff/knowledge-candidates');
 const { applyDeterministicEscalation } = require('../services/instruction-routing/escalation-rules');
 const { deriveEscalationRulesFromInstructions, reconcileSupportReply, buildNeutralAck } = require('../services/ai/support-contract');
 const { computeSlaBreach } = require('../services/instruction-routing/sla-breach');
@@ -873,9 +874,14 @@ async function processAiReply(job) {
     // Phase-1 self-learning: attach Q→A pairs harvested from the owner's own
     // manual replies. Per-merchant kill-switch (config.learningEnabled, default
     // ON). Fail-open ([]) — learning must never block a reply.
-    config.learnedReplies = (config.learningEnabled === false)
-      ? []
-      : await loadActiveLearnedReplies({ userId }).catch(() => []);
+    // Human-APPROVED knowledge (staff answers reviewed in the dashboard) is
+    // store knowledge, independent of the auto-learning switch; it comes first
+    // so a newer approved answer outranks an older harvested one.
+    const approvedKnowledge = await loadApprovedKnowledge({ userId }).catch(() => []);
+    config.learnedReplies = [
+      ...approvedKnowledge,
+      ...((config.learningEnabled === false) ? [] : await loadActiveLearnedReplies({ userId }).catch(() => [])),
+    ];
     const conversation = await resolveConversation({
       userId,
       conversationId: payload.conversationId,

@@ -142,3 +142,33 @@ test('expired unanswered customer messages are retired AND put in front of a hum
   assert.equal(h[0].status, 'open');
   assert.equal(h[0].pauses_ai, false);
 });
+
+test('staff answer → handoff answered/resolved + PENDING knowledge candidate; approval makes it retrievable', async () => {
+  const K = require('../src/services/handoff/knowledge-candidates');
+  const c = await seedConversation(database, tenantA, '966500000444@s.whatsapp.net');
+  await H.openHandoff({ database, userId: tenantA, conversationId: c, reason: H.REASONS.KNOWLEDGE_GAP, question: 'هل التوصيل متاح للرياض؟' });
+  // Not yet approved → not used by the AI.
+  assert.equal((await K.loadApprovedKnowledge({ database, userId: tenantA })).length, 0);
+
+  const rec = await H.recordHumanAnswer({ database, userId: tenantA, conversationId: c, answer: 'نعم نوصل الرياض خلال يومين', by: 'team_group', resolve: true });
+  assert.ok(rec.handoffId);
+  assert.equal(rec.candidate.proposed, true);
+  const pending = await K.listCandidates({ database, userId: tenantA });
+  assert.ok(pending.find(p => p.id === rec.candidate.id));
+  assert.equal((await K.listCandidates({ database, userId: tenantB })).length, 0, 'tenant B sees none of A\'s candidates');
+  assert.equal((await K.loadApprovedKnowledge({ database, userId: tenantA })).length, 0, 'pending is never used');
+
+  // Tenant B cannot approve A's candidate.
+  assert.equal((await K.reviewCandidate({ database, userId: tenantB, candidateId: rec.candidate.id, approve: true })).updated, 0);
+  const ok = await K.reviewCandidate({ database, userId: tenantA, candidateId: rec.candidate.id, approve: true, answer: 'نعم، التوصيل للرياض خلال يومين عمل' });
+  assert.equal(ok.status, 'approved');
+  const approved = await K.loadApprovedKnowledge({ database, userId: tenantA });
+  assert.equal(approved.length, 1);
+  assert.match(approved[0].reply, /خلال يومين عمل/);
+  assert.equal((await K.loadApprovedKnowledge({ database, userId: tenantB })).length, 0);
+
+  // The approved pair is retrievable as store knowledge for a paraphrased question.
+  const { retrieveRelevantPolicies } = require('../src/services/ai/knowledge-retrieval');
+  const r = retrieveRelevantPolicies({ learnedReplies: approved }, 'التوصيل للرياض متاح؟');
+  assert.ok(r.matched.length >= 1);
+});

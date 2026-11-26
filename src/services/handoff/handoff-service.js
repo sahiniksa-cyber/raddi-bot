@@ -186,6 +186,40 @@ async function resolveHandoff({
   return { updated: r.rowCount || 0, ids: r.rows.map(row => row.id) };
 }
 
+/**
+ * A human answered the customer. Records it on the open handoff (answered, or
+ * resolved when `resolve`), and proposes the answer as a knowledge candidate
+ * (PENDING review — never used by the AI until approved). Best-effort: never
+ * throws into the message path.
+ */
+async function recordHumanAnswer({
+  database = db, userId, conversationId, answer = '', by = 'staff', resolve = false,
+} = {}) {
+  if (!userId || !conversationId || !database?.isConfigured?.()) return { handoffId: null };
+  try {
+    const open = await database.query(
+      `SELECT id, question FROM conversation_handoffs
+        WHERE user_id = $1 AND conversation_id = $2 AND status IN ('open', 'answered')
+        ORDER BY created_at DESC LIMIT 1`,
+      [userId, conversationId],
+    );
+    const handoff = open.rows[0];
+    if (!handoff) return { handoffId: null };
+    if (resolve) await resolveHandoff({ database, userId, conversationId, by, answer });
+    else await markHandoffAnswered({ database, userId, conversationId, by, answer });
+    let candidate = { proposed: false };
+    if (String(answer || '').trim() && String(handoff.question || '').trim()) {
+      const { proposeCandidate } = require('./knowledge-candidates');
+      candidate = await proposeCandidate({
+        database, userId, question: handoff.question, answer, source: by, handoffId: handoff.id, conversationId,
+      });
+    }
+    return { handoffId: handoff.id, candidate };
+  } catch (_err) {
+    return { handoffId: null };
+  }
+}
+
 /** Dashboard inbox: conversations that need a human, newest first. Tenant-scoped. */
 async function listHandoffs({ database = db, userId, status = 'active', limit = 100 } = {}) {
   if (!userId || !database?.isConfigured?.()) return [];
@@ -282,6 +316,7 @@ module.exports = {
   reasonPausesAi,
   openHandoff,
   markHandoffAnswered,
+  recordHumanAnswer,
   resolveHandoff,
   listHandoffs,
   findOverdueHandoffs,
