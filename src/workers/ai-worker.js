@@ -26,6 +26,12 @@ const {
 } = require('../services/handoff/handoff-service');
 const { loadApprovedKnowledge } = require('../services/handoff/knowledge-candidates');
 const { isShadowMode, recordShadowDraft } = require('../services/shadow/shadow-mode');
+const {
+  detectOrderIntent,
+  extractOrderRef,
+  lookupOrder,
+  buildOrderPromptBlock,
+} = require('../services/commerce/order-lookup');
 const { applyDeterministicEscalation } = require('../services/instruction-routing/escalation-rules');
 const { deriveEscalationRulesFromInstructions, reconcileSupportReply, buildNeutralAck } = require('../services/ai/support-contract');
 const { computeSlaBreach } = require('../services/instruction-routing/sla-breach');
@@ -558,6 +564,27 @@ async function markInboundMessagesShadowed({ database = db, userId, conversation
       WHERE id = ANY($1::uuid[]) AND user_id = $3 AND conversation_id = $4`,
     [ids, JSON.stringify({ shadowedAt: new Date().toISOString() }), userId, conversationId],
   );
+}
+
+/**
+ * Minimal, serializable grounding context for the pre-send boundary: only the
+ * approved/learned knowledge entries that MATCHED this turn (not the whole
+ * knowledge base) and the verified turn evidence.
+ */
+function buildGroundingContext(config = {}, aiConfig = {}, text = '') {
+  try {
+    const { retrieveRelevantPolicies } = require('../services/ai/knowledge-retrieval');
+    const learned = Array.isArray(config.learnedReplies) ? config.learnedReplies : [];
+    const matched = learned.length
+      ? retrieveRelevantPolicies({ learnedReplies: learned }, text).matched.map(m => ({ keyword: m.keyword, reply: m.reply }))
+      : [];
+    return {
+      learnedReplies: matched.slice(0, 6),
+      turnEvidence: Array.isArray(aiConfig.turnEvidence) ? aiConfig.turnEvidence.slice(0, 5) : [],
+    };
+  } catch (_) {
+    return { learnedReplies: [], turnEvidence: [] };
+  }
 }
 
 /** Persist a shadow draft and close the AI job without sending anything. */
@@ -1297,9 +1324,33 @@ async function processAiReply(job) {
       } catch (_) { /* tracing never blocks a reply */ }
     }
 
+    // ── Verified order data (2026-11-26). An order question is answered ONLY
+    // from the store's own system, fetched now, for THIS customer (identity =
+    // the WhatsApp number must own the order). No number → ask once; no
+    // connected system / failure / mismatch → honest handoff. The fetched text
+    // is the ONLY evidence the Claim Guard accepts for status claims.
+    let orderLookup = null;
+    try {
+      const lastBot = [...history].reverse().find(m => m.role === 'assistant');
+      const expectingRef = /رقمs*(?:طلبك|الطلب|الطلبية|طلبيتك|الاوردر)/.test(String(lastBot?.content || ''));
+      const refInText = extractOrderRef(text, { expectingRef });
+      if (refInText || detectOrderIntent(text)) {
+        const orderRef = refInText || customerProfile?.last_order_ref || null;
+        orderLookup = orderRef
+          ? await lookupOrder({ userId, orderRef, customerPhone: conversation.phone_number || conversation.sender })
+          : { status: 'need_ref' };
+        if (orderLookup.status === 'ok') ai.config.turnEvidence = [orderLookup.evidence];
+        logger.info('commerce', `order lookup → ${orderLookup.status}`);
+      }
+    } catch (lookupErr) {
+      orderLookup = { status: 'error', error: lookupErr.message };
+      logger.warn('commerce', `order lookup failed: ${lookupErr.message}`);
+    }
+    const commerceBlock = buildOrderPromptBlock(orderLookup);
+
     let reply;
     try {
-      reply = String(await ai.getReply(history, { isFirstMsg: history.filter(m => m.role === 'assistant').length === 0, customerProfile, instantAnswered: combinePrefix, escalationPending, conversationState: convStateRow.state, conversationStateCanInject, slaBreach, reviewFailure: 'throw' }) || '').trim();
+      reply = String(await ai.getReply(history, { isFirstMsg: history.filter(m => m.role === 'assistant').length === 0, customerProfile, instantAnswered: combinePrefix, escalationPending, conversationState: convStateRow.state, conversationStateCanInject, slaBreach, reviewFailure: 'throw', commerceBlock }) || '').trim();
     } catch (aiErr) {
       if (combinePrefix) {
         // Send the canned part now, but ONLY mark the trigger messages as
@@ -1573,7 +1624,9 @@ async function processAiReply(job) {
     // "I'll check and get back to you" (SLA reminders escalate if unattended).
     if (handoffIntended || escalation.ownerMessage) {
       const qa = ai.lastDebug?.qualityGate || {};
-      const reason = (qa.hardFallback === true || (Array.isArray(qa.unsupportedClaims) && qa.unsupportedClaims.length))
+      const commerceDown = orderLookup && ['error', 'not_connected', 'identity_mismatch'].includes(orderLookup.status);
+      const reason = commerceDown ? HANDOFF_REASONS.COMMERCE_UNAVAILABLE
+        : (qa.hardFallback === true || (Array.isArray(qa.unsupportedClaims) && qa.unsupportedClaims.length))
         ? HANDOFF_REASONS.UNVERIFIED_CLAIM
         : customerRequestedEscalation(text) ? HANDOFF_REASONS.CUSTOMER_REQUEST
           : escalationPolicyMatched ? HANDOFF_REASONS.POLICY_RULE
@@ -1662,6 +1715,10 @@ async function processAiReply(job) {
       preSendReviewRequired: true,
       handoffAcknowledgement: escalationDelivered,
       generatedAgainstSeq: generatedAgainstSeqValue,
+      // The pre-send boundary re-checks grounding with a FRESH tenant config;
+      // it must see the same approved knowledge matched now and the verified
+      // turn evidence, or a correct answer would be blocked there.
+      groundingContext: buildGroundingContext(config, ai.config, text),
     }, {
       jobKey: String(replyMessageId),
       delay: replyDelayMs,
@@ -1899,6 +1956,7 @@ module.exports = {
   loadRecentAssistantReplies,
   markInboundMessageFailed,
   markInboundMessagesShadowed,
+  buildGroundingContext,
   markConversationBatchFailed,
   markInboundMessagesAnswered,
   markConversationMessagesAutoReplyDisabled,

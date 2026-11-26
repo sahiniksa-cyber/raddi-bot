@@ -803,9 +803,17 @@ class RuntimeBot {
     return this.ai.getReply(history, opts);
   }
 
-  async reviewReplyBeforeSend(input) {
+  async reviewReplyBeforeSend(input = {}) {
     const merged = await this.resolveConfig();
-    this.ai.updateConfig(merged);
+    // Same grounding the reply was generated with: matched approved knowledge
+    // + verified turn evidence (order lookup) carried on the job payload.
+    const ctx = input.groundingContext || {};
+    const learned = Array.isArray(ctx.learnedReplies) ? ctx.learnedReplies : [];
+    this.ai.updateConfig({
+      ...merged,
+      learnedReplies: [...learned, ...(Array.isArray(merged.learnedReplies) ? merged.learnedReplies : [])],
+      turnEvidence: Array.isArray(ctx.turnEvidence) ? ctx.turnEvidence : [],
+    });
     return this.ai.reviewBeforeSend(input);
   }
 
