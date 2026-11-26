@@ -114,3 +114,14 @@ test('refusing the customer\'s own figure is not a claim; stating it is', () => 
   assert.deepEqual(findUnsupportedFacts('العود الكمبودي عندنا 450 ريال، وما عندي عرض بـ100 ريال.', { config, customerText: 'العود بـ 100 ريال صح؟' }), []);
   assert.ok(findUnsupportedFacts('العود بـ 100 ريال', { config, customerText: 'العود بـ 100 ريال صح؟' }).length > 0);
 });
+
+test('store presence (branches / online-only) is a fact that needs a source', () => {
+  assert.ok(findUnsupportedFacts('متجرنا يعمل عبر الإنترنت فقط ولا توجد فروع', { config: {}, customerText: 'عندكم محل؟' }).length > 0);
+  assert.deepEqual(findUnsupportedFacts('فرعنا في الرياض حي العليا', { config: { botInstructions: 'فرعنا في الرياض حي العليا' }, customerText: 'وين فرعكم؟' }), []);
+});
+
+test('«زي ما قلت» confirms (not refuses) the customer\'s figure', () => {
+  const config = { products: [{ name: 'مسك', price: '120 ريال' }] };
+  assert.ok(findUnsupportedFacts('المسك سعره 80 ريال زي ما قلت', { config, customerText: 'المسك كان بـ 80؟' }).length > 0);
+  assert.deepEqual(findUnsupportedFacts('سعر 80 ريال مو موجود عندي، المسك 120 ريال', { config, customerText: 'المسك بـ 80؟' }), []);
+});

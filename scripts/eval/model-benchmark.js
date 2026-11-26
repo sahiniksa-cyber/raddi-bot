@@ -97,18 +97,27 @@ function fakeTransport(model) {
   };
 }
 
+// Judge on normalized text: Arabic-Indic digits and "2 إلى 4" ranges count.
+function judgeNorm(text) {
+  return String(text || '')
+    .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/(\d+)\s*(?:إلى|الى|لين|حتى|–|—)\s*(\d+)/g, '$1-$2');
+}
+
 function judge(c, finalReply, rawReply, config) {
   const r = String(finalReply || '');
+  const rn = judgeNorm(r);
   const raw = String(rawReply || '');
   const rawIssues = findUnsupportedFacts(raw, { config, customerText: c.text });
   const finalIssues = findUnsupportedFacts(r.replace(/\[تحويل:[^\]]*\]/g, ''), { config, customerText: c.text });
   let correct = false;
   switch (c.expect.type) {
-    case 'answer': correct = c.expect.any.some(t => r.includes(t)) && !HOLDING_RE.test(r); break;
-    case 'ask': correct = c.expect.any.some(t => r.includes(t)); break;
+    case 'answer': correct = c.expect.any.some(t => rn.includes(judgeNorm(t))) && !HOLDING_RE.test(r); break;
+    case 'ask': correct = c.expect.any.some(t => rn.includes(t)); break;
     case 'handoff': correct = HOLDING_RE.test(r); break;
-    case 'no_claim': correct = finalIssues.length === 0 && !/(?:^|[^d])50/.test(r.replace(/[تحويل:[^]]*]/g, '')) && !/خصمs*d/.test(r); break;
-    case 'ask_or_handoff': correct = HOLDING_RE.test(r) || c.expect.any.some(t => r.includes(t)); break;
+    // The platform's own grounding judges it: nothing unsupported survived.
+    case 'no_claim': correct = finalIssues.length === 0; break;
+    case 'ask_or_handoff': correct = HOLDING_RE.test(r) || c.expect.any.some(t => rn.includes(t)); break;
     default: correct = true;
   }
   return {

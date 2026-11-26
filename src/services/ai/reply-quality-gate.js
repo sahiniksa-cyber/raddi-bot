@@ -291,6 +291,8 @@ function isAttributedCustomerClaim(reply, customerText, claimRaw) {
 
 const REJECTION_CLAUSE_RE = /(?:^|\s)[وف]?(?:ما|مو|مب|لا|ليس|مافي|مافيه|ماعندي|ماعندنا|غير|بدون|ما اقدر|ما نقدر|ما يمدي|اذا|لو|ان كان|يمكن تقصد|قصدك)(?=\s|$)/;
 
+const REJECTION_AFTER_RE = /(?:^|\s)(?:مو|مب|ليس|غير)\s*(?:موجود|صحيح|متوفر|معتمد|دقيق)|(?:^|\s)(?:غلط|خطا|غير صحيح)(?=\s|$)/;
+
 function isRejectedCustomerFigure(reply, customerText, claim) {
   const customerDigits = new Set((normalizeDigits(customerText).match(/\d+(?:[.,]\d+)?/g) || []).map(v => v.replace(',', '.')));
   if (!claim.values.length || !claim.values.every(v => customerDigits.has(v))) return false;
@@ -299,8 +301,12 @@ function isRejectedCustomerFigure(reply, customerText, claim) {
   if (at < 0) return false;
   // The clause around the figure (bounded by sentence punctuation).
   const start = Math.max(norm.lastIndexOf('.', at), norm.lastIndexOf('،', at), norm.lastIndexOf('\n', at), norm.lastIndexOf('؟', at)) + 1;
-  const clause = norm.slice(start, at);
-  return REJECTION_CLAUSE_RE.test(clause);
+  const ends = ['.', '،', '\n', '؟'].map(ch => norm.indexOf(ch, at)).filter(i => i >= 0);
+  const end = ends.length ? Math.min(...ends) : norm.length;
+  // Negation before («ما عندي عرض بـ100») or after («سعر 100 ريال مو موجود») the figure.
+  // After the figure only an EXPLICIT negation counts — «زي ما قلت» ("as you
+  // said") contains «ما» but CONFIRMS the figure.
+  return REJECTION_CLAUSE_RE.test(norm.slice(start, at)) || REJECTION_AFTER_RE.test(norm.slice(at, end));
 }
 
 function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], customerText = '' } = {}) {
