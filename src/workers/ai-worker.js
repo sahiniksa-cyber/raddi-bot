@@ -25,6 +25,7 @@ const {
   buildConversationDigest,
 } = require('../services/handoff/handoff-service');
 const { loadApprovedKnowledge } = require('../services/handoff/knowledge-candidates');
+const { isShadowMode, recordShadowDraft } = require('../services/shadow/shadow-mode');
 const { applyDeterministicEscalation } = require('../services/instruction-routing/escalation-rules');
 const { deriveEscalationRulesFromInstructions, reconcileSupportReply, buildNeutralAck } = require('../services/ai/support-contract');
 const { computeSlaBreach } = require('../services/instruction-routing/sla-breach');
@@ -542,6 +543,48 @@ async function enrichInboundMessagesWithMedia({ messages = [], analyzer, recordU
   return enriched;
 }
 
+/**
+ * Shadow mode: the inbound batch was drafted by the AI but NOT answered by it —
+ * a human answers. Terminal for the AI pipeline (recovery only re-picks
+ * queued_for_ai), and distinct from answered_by_ai in every metric.
+ */
+async function markInboundMessagesShadowed({ database = db, userId, conversationId, messageIds = [] }) {
+  const ids = messageIds.filter(Boolean);
+  if (!userId || !conversationId || !ids.length || !database.isConfigured?.()) return;
+  await database.query(
+    `UPDATE messages
+        SET status = 'ai_shadowed',
+            raw_payload = (COALESCE(raw_payload, '{}'::jsonb) #- '{media,data}' #- '{media,base64}') || $2::jsonb
+      WHERE id = ANY($1::uuid[]) AND user_id = $3 AND conversation_id = $4`,
+    [ids, JSON.stringify({ shadowedAt: new Date().toISOString() }), userId, conversationId],
+  );
+}
+
+/** Persist a shadow draft and close the AI job without sending anything. */
+async function finishShadow({ job, userId, conversation, text, draft, decision, audit, enrichedMessages, jobStartedAt, logger }) {
+  await recordShadowDraft({
+    userId,
+    conversationId: conversation.id,
+    customerText: text,
+    draft,
+    decision,
+    audit,
+    latencyMs: Date.now() - jobStartedAt,
+  });
+  await markInboundMessagesShadowed({
+    userId,
+    conversationId: conversation.id,
+    messageIds: enrichedMessages.map(m => m.id),
+  });
+  await updateJobStatus(QUEUE_NAMES.aiReplies, job.id, {
+    status: 'completed_shadow',
+    finished_at: new Date(),
+    attempts: job.attemptsMade + 1,
+  });
+  logger.info('shadow', `shadow draft recorded (${decision}) — nothing sent`);
+  return { shadow: true, decision };
+}
+
 async function markInboundMessagesAnswered({
   database = db,
   userId,
@@ -851,6 +894,7 @@ async function sendInstantAutoReply({
 async function processAiReply(job) {
   const payload = job.data || {};
   const logger = createLogger(job.id);
+  const jobStartedAt = Date.now();
   // Tracks whether a real customer reply was already enqueued — guards the
   // final-attempt fallback from sending "لحظات من فضلك" ON TOP of a real reply.
   let outgoingEnqueued = false;
@@ -1112,6 +1156,12 @@ async function processAiReply(job) {
     const cannedPrefix = instantMatched.map(m => m.reply).join('\n');
 
     if (instantMatched.length && !hasExtraQuestion && enrichedMessages.length <= 1) {
+      if (isShadowMode(config)) {
+        return await finishShadow({
+          job, userId, conversation, text, draft: cannedPrefix, decision: 'instant_reply',
+          audit: { source: 'auto_reply_keyword' }, enrichedMessages, jobStartedAt, logger,
+        });
+      }
       return await sendInstantAutoReply({
         job, payload, conversation, userId,
         instantReply: cannedPrefix,
@@ -1482,6 +1532,33 @@ async function processAiReply(job) {
     // generation key (conversationId + inbound seq) keeps retries idempotent. A
     // genuine enqueue failure throws → the job retries safely (nothing customer-
     // facing has been enqueued yet), never a false "reached the team" promise.
+    // ── SHADOW MODE: stop here — no team escalation, no handoff/pause, no send.
+    // The contract still runs (as if the handoff were real) so the stored draft
+    // is exactly what the customer WOULD have received.
+    if (isShadowMode(config)) {
+      const wouldHandoff = handoffIntended || Boolean(escalation.ownerMessage);
+      let shadowDraft = customerReply;
+      try {
+        shadowDraft = reconcileSupportReply({
+          reply: customerReply, config, escalationEnqueued: wouldHandoff,
+          escalationPolicyMatched: escalationPolicyMatched && wouldHandoff, customerText: text,
+        }).reply;
+      } catch (_) { shadowDraft = buildNeutralAck(); }
+      const qa = ai.lastDebug?.qualityGate || {};
+      return await finishShadow({
+        job, userId, conversation, text, draft: shadowDraft,
+        decision: wouldHandoff ? 'handoff' : 'answer',
+        audit: {
+          model: ai.lastDebug?.model || null,
+          fallbackModelUsed: ai.lastDebug?.fallbackModelUsed || null,
+          unsupportedClaims: Array.isArray(qa.unsupportedClaims) ? qa.unsupportedClaims.slice(0, 10) : [],
+          qualityDecision: qa.decision || null,
+          policyMatched: escalationPolicyMatched,
+        },
+        enrichedMessages, jobStartedAt, logger,
+      });
+    }
+
     const escBaseKey = `${conversation.id}-${generatedAgainstSeqValue == null ? (payload.messageId || 'na') : generatedAgainstSeqValue}`;
     let escalationDelivered = false;
     if (escalation.ownerMessage) {
@@ -1821,6 +1898,7 @@ module.exports = {
   loadPendingInboundMessages,
   loadRecentAssistantReplies,
   markInboundMessageFailed,
+  markInboundMessagesShadowed,
   markConversationBatchFailed,
   markInboundMessagesAnswered,
   markConversationMessagesAutoReplyDisabled,

@@ -196,6 +196,11 @@ async function recordHumanAnswer({
   database = db, userId, conversationId, answer = '', by = 'staff', resolve = false,
 } = {}) {
   if (!userId || !conversationId || !database?.isConfigured?.()) return { handoffId: null };
+  // Shadow mode: every human answer is compared with the pending AI draft.
+  try {
+    const { linkHumanReplyToShadow } = require('../shadow/shadow-mode');
+    await linkHumanReplyToShadow({ database, userId, conversationId, humanReply: answer });
+  } catch (_err) { /* comparison is best-effort */ }
   try {
     const open = await database.query(
       `SELECT id, question FROM conversation_handoffs
