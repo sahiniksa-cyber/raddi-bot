@@ -192,3 +192,10 @@ test('SLA pass reminds ONLY the owning tenant\'s team, once per window', async (
   await run();
   assert.equal(sent.filter(s => s.p.conversationId === c).length, 1, 'not reminded twice inside the SLA window');
 });
+
+test('a malformed handoffSlaMinutes in one tenant does not break SLA detection for others', async () => {
+  const bad = await seedTenant(database);
+  await database.query(`INSERT INTO bot_configs (user_id, config) VALUES ($1, '{"handoffSlaMinutes": "نص ساعة"}'::jsonb)`, [bad]);
+  const rows = await H.findOverdueHandoffs({ database });
+  assert.ok(Array.isArray(rows));
+});

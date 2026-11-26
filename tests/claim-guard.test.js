@@ -85,3 +85,18 @@ test('kill-switch CLAIM_GUARD_ENABLED=false restores the numeric-only guard', ()
     assert.deepEqual(findUnsupportedFacts('طلبك تم شحنه', { config: {} }), []);
   } finally { delete process.env.CLAIM_GUARD_ENABLED; }
 });
+
+// Review fixes (2026-11-26): no false positives on ordinary CS wording.
+test('acknowledgements and the verb «أعرض» are not commercial claims', () => {
+  assert.deepEqual(types('وصلني طلبك، ممكن عنوانك؟'), []);
+  assert.deepEqual(types('أقدر أعرض لك العود والمسك'), []);
+  assert.ok(types('عندنا عرض خاص').includes('unsupported_promotion'));
+  assert.ok(types('طلبك وصل').includes('unsupported_order_status'));
+});
+
+test('the customer\'s own budget may be restated (not as a product price)', () => {
+  const issues = findUnsupportedFacts('بميزانيتك 500 ريال يناسبك العود 450 ريال', {
+    config: { products: [{ name: 'عود', price: '450 ريال' }] }, customerText: 'ميزانيتي 500 ريال',
+  });
+  assert.deepEqual(issues, []);
+});

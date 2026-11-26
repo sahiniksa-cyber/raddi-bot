@@ -316,7 +316,10 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
     const supported = evidenceClaims.has(claim.key)
       || turnClaims.has(claim.key)
       || (claim.group === 'currency' && claim.values.every(v => priceValues.has(v)))
-      || (claim.group !== 'currency' && isAttributedCustomerClaim(reply, customerText, claim.raw));
+      || (claim.group !== 'currency' && isAttributedCustomerClaim(reply, customerText, claim.raw))
+      // The customer's OWN figure (budget / amount paid) may be restated — never as a product price.
+      || (claim.group === 'currency' && normalizeForFacts(customerText).includes(normalizeForFacts(claim.raw))
+          && /(?:ميزانيت|ميزانيه|دفعت|حولت|المبلغ اللي|اللي دفعت)/.test(normalizeForFacts(reply)));
     if (!supported) issues.push({ type: 'unsupported_numeric', value: claim.raw });
   }
 

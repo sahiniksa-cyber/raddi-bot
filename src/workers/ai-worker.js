@@ -1649,6 +1649,10 @@ async function processAiReply(job) {
           contact: escalation.ownerMessage?.contact?.name || null,
         },
         config,
+        // Pause the AI only when a human was actually notified (team contact).
+        // With the dashboard inbox as the ONLY destination nobody may be
+        // watching, so the bot must not go silent for hours (review finding).
+        ...(escalationDelivered ? {} : { pausesAi: false }),
       });
       if (handoff.ok && !escalationDelivered) {
         escalationDelivered = true;

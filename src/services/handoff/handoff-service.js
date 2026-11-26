@@ -251,13 +251,13 @@ async function findOverdueHandoffs({ database = db, defaultSlaMinutes = 30, limi
   if (!database?.isConfigured?.()) return [];
   const r = await database.query(
     `SELECT h.id, h.user_id, h.conversation_id, h.sender, h.reason, h.question, h.created_at, h.sla_reminded_at,
-            COALESCE(NULLIF((b.config->>'handoffSlaMinutes'), '')::int, $1) AS sla_minutes
+            COALESCE(CASE WHEN (b.config->>'handoffSlaMinutes') ~ '^[0-9]{1,5}$' THEN (b.config->>'handoffSlaMinutes')::int END, $1) AS sla_minutes
        FROM conversation_handoffs h
        LEFT JOIN bot_configs b ON b.user_id = h.user_id
       WHERE h.status = 'open'
-        AND h.created_at < NOW() - (COALESCE(NULLIF((b.config->>'handoffSlaMinutes'), '')::int, $1) * INTERVAL '1 minute')
+        AND h.created_at < NOW() - (COALESCE(CASE WHEN (b.config->>'handoffSlaMinutes') ~ '^[0-9]{1,5}$' THEN (b.config->>'handoffSlaMinutes')::int END, $1) * INTERVAL '1 minute')
         AND (h.sla_reminded_at IS NULL
-             OR h.sla_reminded_at < NOW() - (COALESCE(NULLIF((b.config->>'handoffSlaMinutes'), '')::int, $1) * INTERVAL '1 minute'))
+             OR h.sla_reminded_at < NOW() - (COALESCE(CASE WHEN (b.config->>'handoffSlaMinutes') ~ '^[0-9]{1,5}$' THEN (b.config->>'handoffSlaMinutes')::int END, $1) * INTERVAL '1 minute'))
       ORDER BY h.created_at ASC
       LIMIT $2`,
     [defaultSlaMinutes, limit],
