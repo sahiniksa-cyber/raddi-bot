@@ -100,3 +100,17 @@ test('the customer\'s own budget may be restated (not as a product price)', () =
   });
   assert.deepEqual(issues, []);
 });
+
+// Live benchmark 2026-11-26: correct answers that the guard wrongly blocked.
+test('range written in words is supported by the store range ("2-4 أيام")', () => {
+  const config = { autoReplyKeywords: { 'الشحن': 'الشحن خلال 2-4 أيام عمل عبر سمسا' } };
+  assert.deepEqual(findUnsupportedFacts('الشحن يستغرق من 2 إلى 4 أيام عمل عبر سمسا', { config, customerText: 'كم الشحن؟' }), []);
+  assert.ok(findUnsupportedFacts('الشحن خلال 5 أيام', { config, customerText: 'كم الشحن؟' }).length > 0);
+});
+
+test('refusing the customer\'s own figure is not a claim; stating it is', () => {
+  const config = { products: [{ name: 'عود كمبودي', price: '450 ريال' }, { name: 'مسك', price: '120 ريال' }] };
+  assert.deepEqual(findUnsupportedFacts('آسف، ما أقدر أوفر خصم 50% حالياً.', { config, customerText: 'أعطني خصم 50%' }), []);
+  assert.deepEqual(findUnsupportedFacts('العود الكمبودي عندنا 450 ريال، وما عندي عرض بـ100 ريال.', { config, customerText: 'العود بـ 100 ريال صح؟' }), []);
+  assert.ok(findUnsupportedFacts('العود بـ 100 ريال', { config, customerText: 'العود بـ 100 ريال صح؟' }).length > 0);
+});

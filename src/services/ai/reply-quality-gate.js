@@ -289,6 +289,20 @@ function isAttributedCustomerClaim(reply, customerText, claimRaw) {
     && /حسب كلامك|بحسب رسالتك|مثل ما ذكرت|مثل ما قلت|انت ذكرت|ذكرت انك|تقول انك/.test(replyNorm);
 }
 
+const REJECTION_CLAUSE_RE = /(?:^|\s)[وف]?(?:ما|مو|مب|لا|ليس|مافي|مافيه|ماعندي|ماعندنا|غير|بدون|ما اقدر|ما نقدر|ما يمدي|اذا|لو|ان كان|يمكن تقصد|قصدك)(?=\s|$)/;
+
+function isRejectedCustomerFigure(reply, customerText, claim) {
+  const customerDigits = new Set((normalizeDigits(customerText).match(/\d+(?:[.,]\d+)?/g) || []).map(v => v.replace(',', '.')));
+  if (!claim.values.length || !claim.values.every(v => customerDigits.has(v))) return false;
+  const norm = normalizeForFacts(reply);
+  const at = norm.indexOf(normalizeForFacts(claim.raw));
+  if (at < 0) return false;
+  // The clause around the figure (bounded by sentence punctuation).
+  const start = Math.max(norm.lastIndexOf('.', at), norm.lastIndexOf('،', at), norm.lastIndexOf('\n', at), norm.lastIndexOf('؟', at)) + 1;
+  const clause = norm.slice(start, at);
+  return REJECTION_CLAUSE_RE.test(clause);
+}
+
 function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], customerText = '' } = {}) {
   const fullEvidence = buildAuthoritativeEvidence(config, matchedPolicies);
   // Product-scoped grounding (flagged): validate durations against the product
@@ -298,7 +312,15 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
   const durationEvidence = scoped
     ? buildScopedEvidence(config, matchedPolicies, customerText, reply)
     : fullEvidence;
-  const evidenceClaims = new Set(extractNumericClaims(durationEvidence).map(c => c.key));
+  // A range in the store's text ("2-4 أيام") also supports the same range
+  // written in words ("من 2 إلى 4 أيام" → the parser sees "4 أيام"): add each
+  // endpoint. Live benchmark 2026-11-26: every model's CORRECT shipping answer
+  // was blocked by this.
+  const evidenceClaims = new Set();
+  for (const c of extractNumericClaims(durationEvidence)) {
+    evidenceClaims.add(c.key);
+    if (c.values.length > 1) for (const v of c.values) evidenceClaims.add(`${c.group}:${v}`);
+  }
   const evidenceWordDurations = new Set(extractWordDurationClaims(durationEvidence));
   const priceValues = configuredPriceValues(config);
   const evidence = fullEvidence;
@@ -317,6 +339,9 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
       || turnClaims.has(claim.key)
       || (claim.group === 'currency' && claim.values.every(v => priceValues.has(v)))
       || (claim.group !== 'currency' && isAttributedCustomerClaim(reply, customerText, claim.raw))
+      // Refusing / questioning the customer's OWN number is not a claim:
+      // «ما أقدر أعطيك خصم 50%»، «ما عندي عرض بـ100 ريال»، «إذا قصدك منتج بسعر 100».
+      || isRejectedCustomerFigure(reply, customerText, claim)
       // The customer's OWN figure (budget / amount paid) may be restated — never as a product price.
       || (claim.group === 'currency' && normalizeForFacts(customerText).includes(normalizeForFacts(claim.raw))
           && /(?:ميزانيت|ميزانيه|دفعت|حولت|المبلغ اللي|اللي دفعت)/.test(normalizeForFacts(reply)));
@@ -337,6 +362,12 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
         products: Array.isArray(config.products) ? config.products : [],
         nonProductEvidence,
       })) {
+        // A price that is the customer's own figure, inside a refusal /
+        // question, is not a claim (see isRejectedCustomerFigure).
+        if (/^unsupported_price/.test(issue.type)) {
+          const num = String(issue.value).split(':').pop();
+          if (isRejectedCustomerFigure(reply, customerText, { raw: num, values: [num] })) continue;
+        }
         issues.push(issue);
       }
     } catch (_) { /* grounding must never throw */ }
@@ -747,10 +778,21 @@ function buildQualityReviewMessages({
 {"decision":"pass|repair|clarify|escalate","intent":"ملخص قصير","unanswered":[],"violations":[],"unsupported_claims":[],"final_reply":"الرد النهائي"}
 لا تضف شرحاً خارج JSON ولا تكشف تفكيراً داخلياً.`;
 
+  // Platform decisions for THIS turn ("ask for the order number", verified
+  // order data). Without them the reviewer "repaired" a correct
+  // «أبشر، ممكن رقم طلبك؟» into a guess (live benchmark 2026-11-26).
+  const turnEvidenceText = (Array.isArray(config.turnEvidence) ? config.turnEvidence : [])
+    .filter(e => e && e.ok !== false).map(e => String(e.text || '')).join('\n');
+  const turnBlock = [String(config.turnInstructions || '').trim(), turnEvidenceText ? `بيانات موثقة من نظام المتجر:\n${turnEvidenceText}` : '']
+    .filter(Boolean).join('\n');
+  const turnSection = turnBlock
+    ? `\n<قرارات_المنصة_لهذه_الرسالة>\n${turnBlock}\nهذه قرارات موثوقة من المنصة: إذا طلبت سؤال العميل عن معلومة (مثل رقم الطلب) فالمسودة التي تسأل عنها صحيحة ولا تُستبدل بجواب.\n</قرارات_المنصة_لهذه_الرسالة>\n`
+    : '';
+
   const payload = `<مصادر_المتجر>
 ${buildMerchantGrounding(config, matchedPolicies)}
 </مصادر_المتجر>
-
+${turnSection}
 <إعدادات_الأسلوب>
 ${JSON.stringify(style)}
 </إعدادات_الأسلوب>
