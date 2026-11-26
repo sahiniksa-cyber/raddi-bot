@@ -18,9 +18,15 @@ const db = require('../db/client');
 const EMAIL_RE = /[\w.+-]+@[\w-]+\.[\w.-]+/g;
 // Matches "order ZX9988", "order #ZX9988", "طلب AB12-99", "طلب رقم AB12-99",
 // "اوردر no. 1234" etc. The intermediate word (رقم / no. / num) is optional.
-const ORDER_RE = /(?:طلب|اوردر|order)\s*(?:رقم|no\.?|num)?\s*[#:]?\s*([A-Z0-9-]{4,20})\b/i;
-// "اسمي X" / "انا X" / "أنا X" — capture 2–30 chars of letters and spaces.
-const NAME_RE = /(?:اسمي|انا|أنا)\s+([\p{L}\s]{2,30})/u;
+const ORDER_RE = /(?:رقم\s*)?(?:الطلب|طلبي|طلب|الاوردر|اوردر|order)\s*(?:رقم|no\.?|num)?\s*[#:]?\s*([A-Z0-9-]{4,20})(?![A-Z0-9-])/i;
+// Name capture is deliberately CONSERVATIVE: a wrong name the bot then uses is
+// worse than no name. «اسمي X» is explicit; «انا/أنا/معك X» only counts when the
+// whole message is a short self-introduction (≤ 4 words) and X is not a verb /
+// filler («انا ابي اشتري اشتراك» used to store "ابي اشتري اشتراك" as the name).
+const NAME_RE = /(?:^|[^\p{L}])اسمي\s+([\p{L}]{2,20}(?:\s+[\p{L}]{2,20})?)/u;
+const SELF_INTRO_RE = /^(?:انا|أنا|معك|معاك)\s+([\p{L}]{2,20}(?:\s+[\p{L}]{2,20})?)[\s.!،؟]*$/u;
+const NOT_A_NAME_RE = /^(?:ا?بي|ا?بغى|ابغي|ودي|ما|مو|مش|عندي|عميل|زبون|من|في|هنا|هنا|اسال|أسأل|اسأل|ابغا|محتاج|احتاج|أحتاج|بس|اللي|الي|طلبت|اشتريت|دفعت|حولت|ارسلت|أرسلت|متضايق|زعلان|غاضب|تعبان|جاي|راجع|مستعجل|منتظر|انتظر|موجود|متاكد|متأكد|لا|نعم|ايه|اي|طيب|تمام)(?!\p{L})/u;
+const NAME_STOP_TAIL_RE = /\s+(?:و|ابي|ابغى|عندي|من|في|ما)$/u;
 
 const ALLOWED_KEYS = ['name', 'email', 'phone', 'last_order_ref', 'open_question', 'notes'];
 
@@ -47,10 +53,15 @@ function extractFromText(text) {
     out.last_order_ref = orderM[1];
   }
 
-  const nameM = t.match(NAME_RE);
+  const trimmed = t.trim();
+  let nameM = trimmed.match(NAME_RE);
+  if (!nameM && trimmed.split(/\s+/).length <= 4) nameM = trimmed.match(SELF_INTRO_RE);
   if (nameM && nameM[1]) {
-    const cleaned = nameM[1].trim().split(/\s+/).slice(0, 3).join(' ');
-    if (cleaned.length >= 2) {
+    const words = nameM[1].trim().replace(NAME_STOP_TAIL_RE, '').split(/\s+/).slice(0, 2);
+    // «اسمي نورة وابي…» — a (conjunction-led) verb is not part of the name.
+    if (words[1] && (NOT_A_NAME_RE.test(words[1]) || (/^و/.test(words[1]) && NOT_A_NAME_RE.test(words[1].slice(1))))) words.length = 1;
+    const cleaned = words.join(' ');
+    if (cleaned.length >= 2 && !NOT_A_NAME_RE.test(cleaned)) {
       out.name = cleaned;
     }
   }
