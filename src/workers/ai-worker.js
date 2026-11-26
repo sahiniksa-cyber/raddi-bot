@@ -504,7 +504,12 @@ async function waitForDatabaseReady({
 
 function buildCombinedInboundText(messages = []) {
   const parts = messages
-    .map(message => String(message.content || '').trim())
+    .map((message) => {
+      const content = String(message.content || '').trim();
+      const quoted = String(message?.raw_payload?.quotedText || '').replace(/s+/g, ' ').trim().slice(0, 300);
+      // A quote-reply: tell the model WHICH earlier message this answers.
+      return content && quoted ? `(رداً على رسالة: «${quoted}») ${content}` : content;
+    })
     .filter(Boolean);
 
   if (parts.length <= 1) return parts[0] || '';

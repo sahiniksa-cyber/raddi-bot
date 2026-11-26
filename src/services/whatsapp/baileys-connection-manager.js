@@ -13,8 +13,41 @@ const {
   generateMessageIDV2,
   jidNormalizedUser,
   makeWASocket,
+  normalizeMessageContent,
   proto,
 } = require('@whiskeysockets/baileys');
+
+// Disappearing-chat / view-once / document-with-caption / edited messages wrap
+// the real content one level deeper. Without unwrapping, their text and media
+// came out EMPTY and the customer's message was silently ignored (2026-11-26
+// audit). Baileys' own normalizer, with a local fallback.
+function unwrapMessage(message = {}) {
+  try {
+    if (typeof normalizeMessageContent === 'function') return normalizeMessageContent(message) || {};
+  } catch (_) { /* fall through */ }
+  let content = message || {};
+  for (let i = 0; i < 5; i++) {
+    const inner = content.ephemeralMessage || content.viewOnceMessage || content.viewOnceMessageV2
+      || content.viewOnceMessageV2Extension || content.documentWithCaptionMessage || content.editedMessage;
+    if (!inner?.message) break;
+    content = inner.message;
+  }
+  return content || {};
+}
+
+// Text of the message being replied to (quote-reply), so the AI understands
+// WHICH earlier message the customer is answering.
+function quotedTextFromBaileysMessage(message = {}) {
+  for (const part of Object.values(unwrapMessage(message) || {})) {
+    const quoted = part?.contextInfo?.quotedMessage;
+    if (quoted) {
+      // eslint-disable-next-line no-use-before-define
+      const text = textFromBaileysMessage(quoted);
+      if (text) return text.slice(0, 500);
+    }
+  }
+  return null;
+}
 
 const db = require('../../db/client');
 const { RETRY, TIMERS } = require('../../../lib/constants');
@@ -84,7 +117,8 @@ function qrFingerprint(raw) {
   return crypto.createHash('sha256').update(String(raw)).digest('hex').slice(0, 10);
 }
 
-function textFromBaileysMessage(message = {}) {
+function textFromBaileysMessage(rawMessage = {}) {
+  const message = unwrapMessage(rawMessage);
   return String(
     message.conversation ||
     message.extendedTextMessage?.text ||
@@ -92,6 +126,7 @@ function textFromBaileysMessage(message = {}) {
     message.videoMessage?.caption ||
     message.buttonsResponseMessage?.selectedDisplayText ||
     message.listResponseMessage?.title ||
+    message.documentMessage?.caption ||
     '',
   ).trim();
 }
@@ -100,7 +135,8 @@ function textFromBaileysMessage(message = {}) {
 // only needs to tune one knob to allow larger inbound media end-to-end.
 const MEDIA_DOWNLOAD_MAX_BYTES = parseInt(process.env.MEDIA_ANALYSIS_MAX_BYTES || `${8 * 1024 * 1024}`, 10);
 
-function detectMediaPart(message = {}) {
+function detectMediaPart(rawMessage = {}) {
+  const message = unwrapMessage(rawMessage);
   if (message.imageMessage) return { kind: 'image', part: message.imageMessage, type: 'image' };
   if (message.videoMessage) return { kind: 'video', part: message.videoMessage, type: 'video' };
   if (message.audioMessage) return { kind: message.audioMessage.ptt ? 'ptt' : 'audio', part: message.audioMessage, type: 'audio' };
@@ -161,7 +197,7 @@ function extractPhoneNumber(key) {
 // media parts). Used by the escalation bridge to map a team member's
 // quote-reply back to the customer it answers.
 function quotedStanzaIdFromBaileysMessage(message = {}) {
-  for (const part of Object.values(message || {})) {
+  for (const part of Object.values(unwrapMessage(message) || {})) {
     const stanzaId = part?.contextInfo?.stanzaId;
     if (stanzaId) return String(stanzaId);
   }
@@ -183,6 +219,7 @@ function toWhatsappWebMessage(msg) {
     type: Object.keys(msg.message || {})[0] || 'unknown',
     hasMedia: !!detectMediaPart(msg.message || {}),
     quotedStanzaId: quotedStanzaIdFromBaileysMessage(msg.message || {}),
+    quotedText: quotedTextFromBaileysMessage(msg.message || {}),
     deviceType: 'baileys',
   };
 }

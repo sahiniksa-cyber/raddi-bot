@@ -83,6 +83,8 @@ function toSafeRawPayload(msg, { includeMediaData = true } = {}) {
     hasMedia: !!msg?.hasMedia,
     media: includeMediaData ? media : compactMediaForStorage(media),
     deviceType: msg?.deviceType || null,
+    // Quote-reply context for the AI (text of the message being answered).
+    quotedText: msg?.quotedText ? String(msg.quotedText).slice(0, 500) : null,
   };
 }
 
