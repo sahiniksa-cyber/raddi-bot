@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>خدمة العملاء والجودة — جواب</title>
+<link rel="stylesheet" href="/fatima-font.css">
+<style>
+:root{
+  --font:'Fatima','Segoe UI',Tahoma,sans-serif;
+  --green:#16a34a;--green2:#15803d;--green-bg:#f0fdf4;--green-border:#bbf7d0;
+  --bg:#f8fafc;--bg-soft:#f1f5f9;--card:#ffffff;
+  --border:#e5e7eb;--border-strong:#d1d5db;
+  --text:#0f172a;--text-2:#1e293b;--text-muted:#475569;--text-soft:#64748b;--text-dim:#94a3b8;
+  --red:#dc2626;--red-bg:#fef2f2;--red-border:#fecaca;
+  --amber:#b45309;--amber-bg:#fffbeb;--amber-border:#fde68a;
+  --indigo:#4f46e5;--indigo-bg:#eef2ff;--indigo-border:#c7d2fe;
+  --shadow-xs:0 1px 2px rgba(15,23,42,.04);--shadow:0 4px 12px rgba(15,23,42,.05);
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg)}
+body{font-family:var(--font);color:var(--text);min-height:100vh;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+button,input,select,textarea{font-family:var(--font)}
+.topbar{background:#fff;border-bottom:1px solid var(--border);padding:0 20px;min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;top:0;z-index:20}
+.topbar h1{font-size:16px;font-weight:700;color:var(--text)}
+.back{color:var(--text-soft);text-decoration:none;font-size:13px;font-weight:600;border:1px solid var(--border);border-radius:9px;padding:7px 12px;background:#fff;white-space:nowrap}
+.back:hover{background:var(--bg-soft);color:var(--text)}
+.wrap{max-width:1040px;margin:0 auto;padding:20px 16px 60px}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;background:var(--bg-soft);padding:4px;border-radius:12px;border:1px solid var(--border);margin-bottom:18px}
+.tab{flex:1 1 auto;border:none;background:transparent;color:var(--text-soft);font-size:13px;font-weight:600;padding:9px 12px;border-radius:9px;cursor:pointer;white-space:nowrap;transition:all .15s}
+.tab:hover:not(.active){color:var(--text-2)}
+.tab.active{background:#fff;color:var(--green2);box-shadow:var(--shadow-xs)}
+.tab .count{display:inline-block;min-width:18px;padding:0 6px;margin-inline-start:6px;border-radius:999px;background:var(--red);color:#fff;font-size:11px;line-height:18px}
+.panel{display:none}
+.panel.active{display:block}
+.intro{color:var(--text-muted);font-size:13px;line-height:1.8;margin-bottom:14px}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:12px;box-shadow:var(--shadow-xs);min-width:0}
+.card-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.who{font-weight:700;font-size:14px;color:var(--text);overflow-wrap:anywhere}
+.meta{color:var(--text-soft);font-size:12px}
+.badges{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.badge{display:inline-block;border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:600;border:1px solid var(--border);background:var(--bg-soft);color:var(--text-muted);white-space:nowrap}
+.badge.green{background:var(--green-bg);border-color:var(--green-border);color:var(--green2)}
+.badge.red{background:var(--red-bg);border-color:var(--red-border);color:var(--red)}
+.badge.amber{background:var(--amber-bg);border-color:var(--amber-border);color:var(--amber)}
+.badge.indigo{background:var(--indigo-bg);border-color:var(--indigo-border);color:var(--indigo)}
+.label{font-size:12px;color:var(--text-soft);font-weight:600;margin:10px 0 4px}
+.text{font-size:13.5px;line-height:1.8;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.box{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.box.ai{background:var(--indigo-bg);border-color:var(--indigo-border)}
+.box.human{background:var(--green-bg);border-color:var(--green-border)}
+details summary{cursor:pointer;color:var(--text-soft);font-size:12px;font-weight:600;margin-top:10px}
+details .text{margin-top:6px}
+.wait{font-size:12px;font-weight:600;color:var(--text-soft)}
+.wait.late{color:var(--red)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.btn{border-radius:9px;border:1px solid var(--green);padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;background:var(--green);color:#fff;transition:all .15s}
+.btn:hover{background:var(--green2)}
+.btn.ghost{background:#fff;color:var(--text-2);border-color:var(--border)}
+.btn.ghost:hover{background:var(--bg-soft)}
+.btn.danger{background:#fff;color:var(--red);border-color:var(--red-border)}
+.btn.danger:hover{background:var(--red-bg)}
+.btn:disabled{opacity:.55;cursor:default}
+textarea,input[type=text]{width:100%;border:1.5px solid var(--border);border-radius:9px;padding:9px 11px;font-size:13.5px;line-height:1.7;color:var(--text);background:#fff;resize:vertical}
+textarea:focus,input[type=text]:focus,select:focus{outline:none;border-color:var(--green);box-shadow:0 0 0 3px var(--green-bg)}
+select{border:1.5px solid var(--border);border-radius:9px;padding:7px 10px;font-size:13px;background:#fff;color:var(--text)}
+.resolve-box{display:none;margin-top:12px;padding:12px;border:1px dashed var(--green-border);border-radius:10px;background:var(--green-bg)}
+.resolve-box.open{display:block}
+.msg{display:none;padding:11px 13px;border-radius:10px;font-size:13px;line-height:1.7;margin-bottom:12px}
+.msg.show{display:block}
+.msg.err{background:var(--red-bg);border:1px solid var(--red-border);color:var(--red)}
+.msg.ok{background:var(--green-bg);border:1px solid var(--green-border);color:var(--green2)}
+.empty{text-align:center;color:var(--text-soft);font-size:13.5px;padding:36px 16px;background:#fff;border:1px dashed var(--border-strong);border-radius:14px}
+.loading{text-align:center;color:var(--text-dim);font-size:13px;padding:24px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-bottom:16px}
+.tile{background:#fff;border:1px solid var(--border);border-radius:12px;padding:13px 14px;min-width:0}
+.tile .t-label{font-size:12px;color:var(--text-soft);font-weight:600;line-height:1.5}
+.tile .t-value{font-size:22px;font-weight:700;color:var(--text);margin-top:6px;overflow-wrap:anywhere}
+.tile .t-sub{font-size:11.5px;color:var(--text-soft);margin-top:3px;line-height:1.5}
+.mode-switch{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px}
+.mode-opt{text-align:right;border:1.5px solid var(--border);background:#fff;border-radius:12px;padding:14px;cursor:pointer;color:var(--text-2);font-size:13.5px;line-height:1.7;font-weight:600}
+.mode-opt small{display:block;font-weight:400;color:var(--text-soft);font-size:12px}
+.mode-opt.active{border-color:var(--green);background:var(--green-bg);color:var(--green2)}
+.mode-opt.active.shadow{border-color:var(--indigo);background:var(--indigo-bg);color:var(--indigo)}
+.section-title{font-size:14px;font-weight:700;color:var(--text);margin:18px 0 10px}
+.bar-row{display:grid;grid-template-columns:minmax(90px,170px) 1fr 40px;gap:10px;align-items:center;margin-bottom:8px;font-size:12.5px}
+.bar-row .b-label{color:var(--text-2);overflow-wrap:anywhere}
+.bar-track{height:12px;background:var(--bg-soft);border-radius:999px;overflow:hidden}
+.bar-fill{height:100%;background:var(--green);border-radius:999px;min-width:3px}
+.bar-row .b-count{text-align:left;color:var(--text-soft);font-weight:600}
+.q-list{list-style:none}
+.q-list li{padding:10px 0;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;justify-content:space-between}
+.q-list li:last-child{border-bottom:none}
+.q-list .q{font-size:13.5px;color:var(--text-2);flex:1 1 220px;overflow-wrap:anywhere;line-height:1.7}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.chip{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:6px 12px;font-size:12.5px;font-weight:600;border:1px solid var(--border);background:#fff;color:var(--text-muted)}
+.chip .dot{width:8px;height:8px;border-radius:50%;background:var(--text-dim)}
+.chip.green{border-color:var(--green-border);background:var(--green-bg);color:var(--green2)}
+.chip.green .dot{background:var(--green)}
+.chip.red{border-color:var(--red-border);background:var(--red-bg);color:var(--red)}
+.chip.red .dot{background:var(--red)}
+.chip.grey .dot{background:var(--text-dim)}
+@media (max-width:600px){
+  .topbar{padding:8px 16px}
+  .topbar h1{font-size:14.5px}
+  .tab{font-size:12.5px;padding:8px 9px}
+  .mode-switch{grid-template-columns:1fr}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tile .t-value{font-size:18px}
+  .bar-row{grid-template-columns:minmax(70px,110px) 1fr 32px}
+  .card{padding:13px}
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <h1>خدمة العملاء والجودة</h1>
+  <a class="back" href="/">العودة للوحة التحكم</a>
+</header>
+
+<main class="wrap">
+  <nav class="tabs" role="tablist" aria-label="أقسام الصفحة">
+    <button class="tab active" data-tab="handoffs" role="tab">يحتاج موظف<span class="count" id="handoffCount" style="display:none"></span></button>
+    <button class="tab" data-tab="knowledge" role="tab">المعرفة المقترحة</button>
+    <button class="tab" data-tab="shadow" role="tab">الوضع الصامت (تجريبي)</button>
+    <button class="tab" data-tab="quality" role="tab">جودة الذكاء الاصطناعي</button>
+  </nav>
+
+  <div class="msg" id="globalMsg" role="status"></div>
+
+  <!-- Tab 1: handoffs -->
+  <section class="panel active" id="panel-handoffs">
+    <p class="intro">هنا المحادثات التي حوّلها البوت لموظف لأنه لم يستطع الإجابة بثقة. ردّ على العميل من الواتساب، ثم اضغط «تم الحل» ليعود البوت للرد.</p>
+    <div class="toolbar">
+      <span class="meta" id="handoffUpdated"></span>
+      <button class="btn ghost" id="historyToggle" type="button">عرض المحادثات المنتهية</button>
+    </div>
+    <div id="handoffList"><div class="loading">جاري التحميل...</div></div>
+  </section>
+
+  <!-- Tab 2: knowledge -->
+  <section class="panel" id="panel-knowledge">
+    <p class="intro">هذه إجابات مقترحة من ردود فريقك. البوت لا يستخدم أي إجابة إلا بعد اعتمادك.</p>
+    <div id="knowledgeList"><div class="loading">جاري التحميل...</div></div>
+  </section>
+
+  <!-- Tab 3: shadow mode -->
+  <section class="panel" id="panel-shadow">
+    <p class="intro">في الوضع الصامت يكتب البوت الرد الذي كان سيرسله، لكنه لا يرسل شيئاً للعميل. قارن ردوده بردود فريقك قبل تشغيله مباشرة.</p>
+    <div class="mode-switch" id="modeSwitch">
+      <button class="mode-opt" type="button" data-mode="live">مباشر<small>البوت يرد على العملاء</small></button>
+      <button class="mode-opt shadow" type="button" data-mode="shadow">صامت<small>البوت يقترح الرد فقط ولا يرسل شيئاً</small></button>
+    </div>
+    <div class="tiles" id="shadowStats"></div>
+    <div id="shadowList"><div class="loading">جاري التحميل...</div></div>
+  </section>
+
+  <!-- Tab 4: quality -->
+  <section class="panel" id="panel-quality">
+    <div class="toolbar">
+      <div class="chips" id="connChips" style="margin-bottom:0"></div>
+      <label class="meta">الفترة:
+        <select id="daysSelect">
+          <option value="1">آخر يوم</option>
+          <option value="7" selected>آخر ٧ أيام</option>
+          <option value="30">آخر ٣٠ يوم</option>
+        </select>
+      </label>
+    </div>
+    <div id="qualityBody"><div class="loading">جاري التحميل...</div></div>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  // ── Helpers ────────────────────────────────────────────────────────────
+  function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  function num(v) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function fmtInt(v) { return num(v).toLocaleString('en-US'); }
+
+  function fmtPct(v) {
+    if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) return '—';
+    return (Math.round(Number(v) * 10) / 10) + '%';
+  }
+
+  function fmtSeconds(v) {
+    if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) return '—';
+    var s = Number(v);
+    if (s < 60) return (Math.round(s * 10) / 10) + ' ث';
+    if (s < 3600) return Math.round(s / 60) + ' د';
+    return (Math.round(s / 360) / 10) + ' س';
+  }
+
+  function fmtDate(v) {
+    if (!v) return '';
+    var d = new Date(v);
+    if (isNaN(d.getTime())) return '';
+    try {
+      return d.toLocaleString('ar-SA-u-nu-latn', { dateStyle: 'medium', timeStyle: 'short' });
+    } catch (_) { return d.toLocaleString(); }
+  }
+
+  function minutesSince(v) {
+    if (!v) return null;
+    var t = new Date(v).getTime();
+    if (isNaN(t)) return null;
+    return Math.max(0, Math.floor((Date.now() - t) / 60000));
+  }
+
+  function fmtWait(mins) {
+    if (mins === null) return '';
+    if (mins < 1) return 'أقل من دقيقة';
+    if (mins < 60) return mins + ' دقيقة';
+    var h = Math.floor(mins / 60);
+    if (h < 24) return h + ' ساعة' + (mins % 60 ? ' و ' + (mins % 60) + ' دقيقة' : '');
+    return Math.floor(h / 24) + ' يوم';
+  }
+
+  function cleanCustomer(h) {
+    var name = h && h.customer_name ? String(h.customer_name).trim() : '';
+    if (name) return name;
+    var raw = (h && (h.phone_number || h.sender)) || '';
+    raw = String(raw).replace(/@s\.whatsapp\.net$/i, '').replace(/@lid$/i, '').replace(/@c\.us$/i, '');
+    return raw || 'عميل';
+  }
+
+  var msgTimer = null;
+  function showMsg(text, isErr) {
+    var el = $('globalMsg');
+    el.textContent = text;
+    el.className = 'msg show ' + (isErr ? 'err' : 'ok');
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(function () { el.className = 'msg'; }, isErr ? 8000 : 4000);
+  }
+
+  async function api(url, options) {
+    var opts = Object.assign({ credentials: 'same-origin' }, options || {});
+    if (opts.body !== undefined && typeof opts.body !== 'string') {
+      opts.headers = Object.assign({ 'content-type': 'application/json' }, opts.headers || {});
+      opts.body = JSON.stringify(opts.body);
+    }
+    var res;
+    try {
+      res = await fetch(url, opts);
+    } catch (_) {
+      throw new Error('تعذر الاتصال بالخادم. تأكد من الإنترنت وحاول مرة أخرى.');
+    }
+    if (res.status === 401) { location.href = '/login'; throw new Error('انتهت الجلسة، سجّل الدخول مرة أخرى.'); }
+    var data = null;
+    try { data = await res.json(); } catch (_) { data = null; }
+    if (!res.ok || !data || data.success === false) {
+      throw new Error(res.status >= 500 ? 'حدث خطأ في الخادم، حاول مرة أخرى بعد قليل.' : 'تعذر تنفيذ الطلب، حدّث الصفحة وحاول مرة أخرى.');
+    }
+    return data;
+  }
+
+  function errorBox(text) {
+    return '<div class="msg show err">' + escapeHtml(text) + '</div>';
+  }
+
+  // ── Tabs ───────────────────────────────────────────────────────────────
+  var activeTab = 'handoffs';
+  var loaders = {};
+  function selectTab(name) {
+    activeTab = name;
+    var tabs = document.querySelectorAll('.tab');
+    for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === name);
+    var panels = document.querySelectorAll('.panel');
+    for (var j = 0; j < panels.length; j++) panels[j].classList.toggle('active', panels[j].id === 'panel-' + name);
+    if (loaders[name]) loaders[name]();
+  }
+  document.querySelector('.tabs').addEventListener('click', function (e) {
+    var btn = e.target.closest('.tab');
+    if (btn) selectTab(btn.getAttribute('data-tab'));
+  });
+
+  // ── Tab 1: handoffs ────────────────────────────────────────────────────
+  var showHistory = false;
+  var handoffCache = {};
+
+  function renderHandoff(h) {
+    var isOpen = h.status === 'open';
+    var mins = minutesSince(h.created_at);
+    var late = isOpen && mins !== null && mins > 30;
+    var statusBadge = isOpen
+      ? '<span class="badge red">بانتظار الموظف</span>'
+      : (h.status === 'answered' ? '<span class="badge green">تم الرد</span>'
+        : (h.status === 'dismissed' ? '<span class="badge">أُغلقت بدون إجراء</span>'
+          : (h.status === 'resolved' ? '<span class="badge green">تم الحل</span>' : '')));
+    var aiState;
+    if (h.ai_disabled) aiState = '<span class="badge amber">الرد الآلي متوقف لهذه المحادثة</span>';
+    else if (h.pauses_ai && !showHistory) aiState = '<span class="badge amber">الرد الآلي موقوف حتى يتم الحل</span>';
+    else aiState = '<span class="badge indigo">الرد الآلي يعمل</span>';
+
+    var html = '<article class="card" data-id="' + escapeHtml(h.id) + '">';
+    html += '<div class="card-head"><div><div class="who">' + escapeHtml(cleanCustomer(h)) + '</div>';
+    html += '<div class="meta">' + escapeHtml(fmtDate(h.created_at)) + '</div></div>';
+    html += '<div class="badges">' + (h.reason_label || h.reason ? '<span class="badge">' + escapeHtml(h.reason_label || h.reason) + '</span>' : '') + statusBadge + '</div></div>';
+    if (!showHistory) {
+      html += '<div class="wait' + (late ? ' late' : '') + '">ينتظر منذ ' + escapeHtml(fmtWait(mins)) + (late ? ' — تأخر الرد' : '') + '</div>';
+    }
+    html += '<div class="label">سؤال العميل</div>';
+    html += '<div class="box text">' + (h.question ? escapeHtml(h.question) : '<span class="meta">لا يوجد نص</span>') + '</div>';
+    if (h.summary) {
+      html += '<details><summary>ملخص المحادثة</summary><div class="box text">' + escapeHtml(h.summary) + '</div></details>';
+    }
+    if (h.staff_answer) {
+      html += '<div class="label">إجابة الموظف</div><div class="box human text">' + escapeHtml(h.staff_answer) + '</div>';
+    }
+    html += '<div class="badges" style="margin-top:10px">' + aiState + '</div>';
+
+    if (!showHistory) {
+      html += '<div class="actions">';
+      html += '<button class="btn" type="button" data-act="open-resolve">تم الحل وإعادة التشغيل الآلي</button>';
+      html += '<button class="btn ghost" type="button" data-act="dismiss">إغلاق بدون إجراء</button>';
+      if (h.conversation_id) {
+        html += '<button class="btn ' + (h.ai_disabled ? '' : 'danger') + '" type="button" data-act="toggle-ai">'
+          + (h.ai_disabled ? 'تشغيل الذكاء لهذه المحادثة' : 'إيقاف الذكاء لهذه المحادثة') + '</button>';
+      }
+      html += '</div>';
+      html += '<div class="resolve-box">';
+      html += '<div class="label" style="margin-top:0">إجابتك (تُقترح لقاعدة المعرفة بعد موافقتك) — اختياري</div>';
+      html += '<textarea rows="3" data-field="answer" placeholder="اكتب الإجابة الصحيحة إن أردت أن يتعلمها البوت"></textarea>';
+      html += '<div class="actions"><button class="btn" type="button" data-act="resolve">حفظ وإعادة التشغيل الآلي</button>';
+      html += '<button class="btn ghost" type="button" data-act="cancel-resolve">إلغاء</button></div>';
+      html += '</div>';
+    }
+    html += '</article>';
+    return html;
+  }
+
+  function isEditingHandoffs() {
+    var list = $('handoffList');
+    if (list.querySelector('.resolve-box.open')) return true;
+    var a = document.activeElement;
+    return !!(a && list.contains(a) && a.tagName === 'TEXTAREA');
+  }
+
+  async function loadHandoffs(force) {
+    if (!force && isEditingHandoffs()) return;
+    var list = $('handoffList');
+    try {
+      var data = await api('/api/handoffs?status=' + (showHistory ? 'resolved' : 'active'));
+      var items = Array.isArray(data.handoffs) ? data.handoffs : [];
+      handoffCache = {};
+      items.forEach(function (h) { if (h && h.id !== undefined) handoffCache[String(h.id)] = h; });
+      if (!showHistory) {
+        var openCount = items.filter(function (h) { return h && h.status === 'open'; }).length;
+        var badge = $('handoffCount');
+        badge.textContent = String(openCount);
+        badge.style.display = openCount > 0 ? 'inline-block' : 'none';
+      }
+      if (!items.length) {
+        list.innerHTML = '<div class="empty">' + (showHistory ? 'لا يوجد سجل محادثات منتهية بعد' : 'لا توجد محادثات تحتاج تدخل حالياً') + '</div>';
+      } else {
+        list.innerHTML = items.filter(Boolean).map(renderHandoff).join('');
+      }
+      $('handoffUpdated').textContent = 'آخر تحديث: ' + new Date().toLocaleTimeString('ar-SA-u-nu-latn', { hour: '2-digit', minute: '2-digit' });
+    } catch (err) {
+      list.innerHTML = errorBox(err.message || 'تعذر تحميل المحادثات');
+    }
+  }
+  loaders.handoffs = function () { loadHandoffs(true); };
+
+  $('historyToggle').addEventListener('click', function () {
+    showHistory = !showHistory;
+    this.textContent = showHistory ? 'العودة للمحادثات الحالية' : 'عرض المحادثات المنتهية';
+    $('handoffList').innerHTML = '<div class="loading">جاري التحميل...</div>';
+    loadHandoffs(true);
+  });
+
+  $('handoffList').addEventListener('click', async function (e) {
+    var btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    var card = btn.closest('.card');
+    if (!card) return;
+    var id = card.getAttribute('data-id');
+    var h = handoffCache[id] || {};
+    var act = btn.getAttribute('data-act');
+    var box = card.querySelector('.resolve-box');
+
+    if (act === 'open-resolve') { if (box) { box.classList.add('open'); var ta = box.querySelector('textarea'); if (ta) ta.focus(); } return; }
+    if (act === 'cancel-resolve') { if (box) box.classList.remove('open'); return; }
+
+    btn.disabled = true;
+    try {
+      if (act === 'resolve') {
+        var answerEl = card.querySelector('textarea[data-field="answer"]');
+        var answer = answerEl ? answerEl.value.trim() : '';
+        await api('/api/handoffs/' + encodeURIComponent(id) + '/resolve', { method: 'POST', body: { answer: answer, resumeAi: true } });
+        showMsg(answer ? 'تم الحل وعاد الرد الآلي. إجابتك أُرسلت لقسم «المعرفة المقترحة» لتعتمدها.' : 'تم الحل وعاد الرد الآلي لهذه المحادثة.');
+      } else if (act === 'dismiss') {
+        if (!confirm('إغلاق هذا الطلب بدون إجراء؟')) { btn.disabled = false; return; }
+        await api('/api/handoffs/' + encodeURIComponent(id) + '/resolve', { method: 'POST', body: { dismiss: true } });
+        showMsg('تم إغلاق الطلب.');
+      } else if (act === 'toggle-ai') {
+        if (!h.conversation_id) throw new Error('لا يمكن تحديد المحادثة.');
+        var enable = !!h.ai_disabled;
+        await api('/api/conversations/' + encodeURIComponent(h.conversation_id) + '/ai', { method: 'POST', body: { enabled: enable } });
+        showMsg(enable ? 'تم تشغيل الرد الآلي لهذه المحادثة.' : 'تم إيقاف الرد الآلي لهذه المحادثة.');
+      }
+      await loadHandoffs(true);
+    } catch (err) {
+      btn.disabled = false;
+      showMsg(err.message || 'تعذر تنفيذ الطلب', true);
+    }
+  });
+
+  // ── Tab 2: knowledge candidates ────────────────────────────────────────
+  var SOURCE_LABELS = { dashboard: 'من لوحة التحكم', whatsapp: 'من الواتساب', staff_reply: 'من رد موظف', owner_reply: 'من رد المالك', handoff: 'من محادثة محوّلة' };
+
+  function renderCandidate(c) {
+    var html = '<article class="card" data-id="' + escapeHtml(c.id) + '">';
+    html += '<div class="card-head"><div class="meta">' + escapeHtml(fmtDate(c.created_at)) + '</div>';
+    if (c.source) html += '<span class="badge">' + escapeHtml(SOURCE_LABELS[c.source] || c.source) + '</span>';
+    html += '</div>';
+    html += '<div class="label" style="margin-top:0">السؤال</div>';
+    html += '<textarea rows="2" data-field="question">' + escapeHtml(c.question) + '</textarea>';
+    html += '<div class="label">الإجابة</div>';
+    html += '<textarea rows="4" data-field="answer">' + escapeHtml(c.answer) + '</textarea>';
+    html += '<div class="actions"><button class="btn" type="button" data-act="approve">اعتماد</button>';
+    html += '<button class="btn danger" type="button" data-act="reject">رفض</button></div>';
+    html += '</article>';
+    return html;
+  }
+
+  async function loadKnowledge() {
+    var list = $('knowledgeList');
+    try {
+      var data = await api('/api/knowledge-candidates?status=pending');
+      var items = (Array.isArray(data.candidates) ? data.candidates : []).filter(Boolean);
+      list.innerHTML = items.length ? items.map(renderCandidate).join('') : '<div class="empty">لا توجد إجابات بانتظار اعتمادك</div>';
+    } catch (err) {
+      list.innerHTML = errorBox(err.message || 'تعذر تحميل الإجابات المقترحة');
+    }
+  }
+  loaders.knowledge = loadKnowledge;
+
+  $('knowledgeList').addEventListener('click', async function (e) {
+    var btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    var card = btn.closest('.card');
+    var id = card.getAttribute('data-id');
+    var approve = btn.getAttribute('data-act') === 'approve';
+    var body = { approve: approve };
+    if (approve) {
+      body.question = (card.querySelector('textarea[data-field="question"]') || {}).value || '';
+      body.answer = (card.querySelector('textarea[data-field="answer"]') || {}).value || '';
+      body.question = body.question.trim(); body.answer = body.answer.trim();
+      if (!body.question || !body.answer) { showMsg('اكتب السؤال والإجابة قبل الاعتماد.', true); return; }
+    } else if (!confirm('رفض هذه الإجابة؟ لن يستخدمها البوت.')) {
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await api('/api/knowledge-candidates/' + encodeURIComponent(id) + '/review', { method: 'POST', body: body });
+      showMsg(approve ? 'تم الاعتماد. سيستخدم البوت هذه الإجابة من الآن.' : 'تم رفض الإجابة.');
+      await loadKnowledge();
+    } catch (err) {
+      btn.disabled = false;
+      showMsg(err.message || 'تعذر حفظ القرار', true);
+    }
+  });
+
+  // ── Tab 3: shadow mode ─────────────────────────────────────────────────
+  var currentMode = null;
+  var DECISION_LABELS = { answer: 'كان سيرد', handoff: 'كان سيحوّل للموظف', instant_reply: 'رد فوري جاهز' };
+
+  function paintMode() {
+    var opts = document.querySelectorAll('#modeSwitch .mode-opt');
+    for (var i = 0; i < opts.length; i++) opts[i].classList.toggle('active', opts[i].getAttribute('data-mode') === currentMode);
+  }
+
+  function verdictBadge(v) {
+    switch (v) {
+      case 'match': return '<span class="badge green">مطابق لرد الموظف</span>';
+      case 'differs': return '<span class="badge amber">يختلف عن رد الموظف</span>';
+      case 'good': return '<span class="badge green">قيّمته: صحيح</span>';
+      case 'bad': return '<span class="badge red">قيّمته: خاطئ</span>';
+      default: return '<span class="badge">بانتظار المقارنة</span>';
+    }
+  }
+
+  function tile(label, value, sub) {
+    return '<div class="tile"><div class="t-label">' + escapeHtml(label) + '</div><div class="t-value">' + escapeHtml(value) + '</div>'
+      + (sub ? '<div class="t-sub">' + escapeHtml(sub) + '</div>' : '') + '</div>';
+  }
+
+  function renderDraft(d) {
+    var html = '<article class="card" data-id="' + escapeHtml(d.id) + '">';
+    html += '<div class="card-head"><div><div class="who">' + escapeHtml(cleanCustomer({ sender: d.sender, phone_number: d.phone_number })) + '</div>';
+    html += '<div class="meta">' + escapeHtml(fmtDate(d.created_at)) + '</div></div>';
+    html += '<div class="badges">' + (d.decision ? '<span class="badge indigo">' + escapeHtml(DECISION_LABELS[d.decision] || d.decision) + '</span>' : '') + verdictBadge(d.verdict) + '</div></div>';
+    html += '<div class="label">رسالة العميل</div><div class="box text">' + escapeHtml(d.customer_text || '') + '</div>';
+    html += '<div class="label">الرد المقترح من البوت (لم يُرسل)</div><div class="box ai text">' + (d.draft ? escapeHtml(d.draft) : '<span class="meta">لا يوجد رد — كان سيحوّل للموظف</span>') + '</div>';
+    html += '<div class="label">رد الموظف الفعلي</div>';
+    html += d.human_reply ? '<div class="box human text">' + escapeHtml(d.human_reply) + '</div>' : '<div class="box text meta">لم يرد الموظف بعد</div>';
+    var extra = [];
+    if (d.similarity !== null && d.similarity !== undefined && Number.isFinite(Number(d.similarity))) extra.push('نسبة التشابه: ' + Math.round(Number(d.similarity) * 100) + '%');
+    if (d.latency_ms !== null && d.latency_ms !== undefined && Number.isFinite(Number(d.latency_ms))) extra.push('وقت التجهيز: ' + fmtSeconds(Number(d.latency_ms) / 1000));
+    if (extra.length) html += '<div class="meta" style="margin-top:8px">' + escapeHtml(extra.join(' · ')) + '</div>';
+    html += '<div class="actions"><button class="btn ghost" type="button" data-verdict="good">الرد صحيح</button>';
+    html += '<button class="btn danger" type="button" data-verdict="bad">الرد خاطئ</button></div>';
+    html += '</article>';
+    return html;
+  }
+
+  async function loadShadow() {
+    try {
+      var m = await api('/api/ai-mode');
+      currentMode = m.mode === 'shadow' ? 'shadow' : 'live';
+      paintMode();
+    } catch (err) {
+      showMsg(err.message || 'تعذر قراءة وضع البوت', true);
+    }
+    var list = $('shadowList');
+    try {
+      var data = await api('/api/shadow-drafts');
+      var s = data.stats || {};
+      var compared = num(s.compared);
+      var rate = compared > 0 ? fmtPct(num(s.agreed) / compared * 100) : '—';
+      $('shadowStats').innerHTML =
+        tile('عدد الردود المقترحة', fmtInt(s.drafts)) +
+        tile('تمت مقارنتها برد الموظف', fmtInt(compared)) +
+        tile('نسبة التطابق', rate, compared > 0 ? fmtInt(s.agreed) + ' متطابق من ' + fmtInt(compared) : '') +
+        tile('كان سيحوّل للموظف', fmtInt(s.would_handoff));
+      var items = (Array.isArray(data.drafts) ? data.drafts : []).filter(Boolean);
+      list.innerHTML = items.length ? items.map(renderDraft).join('')
+        : '<div class="empty">لا توجد ردود مقترحة بعد. شغّل الوضع الصامت وستظهر هنا مع وصول رسائل العملاء.</div>';
+    } catch (err) {
+      list.innerHTML = errorBox(err.message || 'تعذر تحميل الردود المقترحة');
+    }
+  }
+  loaders.shadow = loadShadow;
+
+  $('modeSwitch').addEventListener('click', async function (e) {
+    var btn = e.target.closest('.mode-opt');
+    if (!btn) return;
+    var mode = btn.getAttribute('data-mode');
+    if (mode === currentMode) return;
+    var question = mode === 'shadow'
+      ? 'تفعيل الوضع الصامت؟ البوت سيتوقف عن إرسال أي رد للعملاء، وسيقترح الردود هنا فقط.'
+      : 'تفعيل الوضع المباشر؟ البوت سيبدأ بالرد على العملاء تلقائياً.';
+    if (!confirm(question)) return;
+    try {
+      var r = await api('/api/ai-mode', { method: 'POST', body: { mode: mode } });
+      currentMode = r.mode === 'shadow' ? 'shadow' : 'live';
+      paintMode();
+      showMsg(currentMode === 'shadow' ? 'تم تفعيل الوضع الصامت. لن يُرسل البوت أي رد.' : 'تم تفعيل الوضع المباشر. البوت يرد على العملاء الآن.');
+    } catch (err) {
+      showMsg(err.message || 'تعذر تغيير الوضع', true);
+    }
+  });
+
+  $('shadowList').addEventListener('click', async function (e) {
+    var btn = e.target.closest('button[data-verdict]');
+    if (!btn) return;
+    var card = btn.closest('.card');
+    var id = card.getAttribute('data-id');
+    var verdict = btn.getAttribute('data-verdict') === 'good' ? 'good' : 'bad';
+    btn.disabled = true;
+    try {
+      await api('/api/shadow-drafts/' + encodeURIComponent(id) + '/verdict', { method: 'POST', body: { verdict: verdict } });
+      showMsg('شكراً، تم حفظ تقييمك.');
+      await loadShadow();
+    } catch (err) {
+      btn.disabled = false;
+      showMsg(err.message || 'تعذر حفظ التقييم', true);
+    }
+  });
+
+  // ── Tab 4: quality metrics ─────────────────────────────────────────────
+  function chip(label, state) {
+    return '<span class="chip ' + state.cls + '"><span class="dot"></span>' + escapeHtml(label) + ': ' + escapeHtml(state.text) + '</span>';
+  }
+
+  function renderQuality(m, conn) {
+    var rt = m.responseTime || {};
+    var cost = m.cost || {};
+    var errs = m.errors || {};
+    var q = m.quality || {};
+    var errorsTotal = num(errs.ai_failed) + num(errs.send_failed);
+    var html = '<div class="tiles">';
+    html += tile('المحادثات', fmtInt(m.conversations));
+    html += tile('حلّها الذكاء الاصطناعي', fmtInt(m.aiResolved), 'النسبة: ' + fmtPct(m.aiResolvedRate));
+    html += tile('حُوّلت لموظف', fmtInt(m.handedOff), 'النسبة: ' + fmtPct(m.handoffRate) + ' · مفتوحة: ' + fmtInt(m.handoffsOpen) + ' · متأخرة: ' + fmtInt(m.handoffsOverdue));
+    html += tile('ردود صُحّحت أو أُوقفت لعدم التوثيق', fmtInt(num(m.correctedReplies) + num(m.blockedUnverified)),
+      'صُحّحت: ' + fmtInt(m.correctedReplies) + ' (' + fmtPct(m.correctedRate) + ') · أُوقفت: ' + fmtInt(m.blockedUnverified) + ' من ' + fmtInt(m.aiReplies) + ' رد');
+    html += tile('متوسط وقت تجهيز الرد', fmtSeconds(rt.p50_ready_s), 'وقت الوصول للعميل: ' + fmtSeconds(rt.p50_sent_s) + ' · أبطأ ١٠٪: ' + fmtSeconds(rt.p90_ready_s));
+    html += tile('متوسط وقت رد الموظف', fmtSeconds(m.avgHumanResponseSeconds));
+    html += tile('تكلفة الذكاء الاصطناعي', '$' + num(cost.usd).toFixed(2), fmtInt(cost.calls) + ' طلب');
+    html += tile('أخطاء النظام', fmtInt(errorsTotal), 'فشل الذكاء: ' + fmtInt(errs.ai_failed) + ' · فشل الإرسال: ' + fmtInt(errs.send_failed));
+    html += tile('نسبة جودة الردود من تقييمك', fmtPct(q.goodRate), num(q.graded) ? 'من ' + fmtInt(q.graded) + ' رد قيّمته' : 'قيّم الردود في الوضع الصامت');
+    html += '</div>';
+
+    var reasons = (Array.isArray(m.handoffsByReason) ? m.handoffsByReason : []).filter(Boolean);
+    html += '<div class="card"><div class="section-title" style="margin-top:0">أسباب التحويل للموظف</div>';
+    if (!reasons.length) {
+      html += '<div class="meta">لا توجد تحويلات في هذه الفترة.</div>';
+    } else {
+      var max = reasons.reduce(function (a, r) { return Math.max(a, num(r.count)); }, 0) || 1;
+      reasons.forEach(function (r) {
+        var w = Math.max(0, Math.min(100, Math.round(num(r.count) / max * 100)));
+        html += '<div class="bar-row"><span class="b-label">' + escapeHtml(r.label || r.reason || 'غير محدد') + '</span>'
+          + '<span class="bar-track"><span class="bar-fill" style="display:block;width:' + w + '%"></span></span>'
+          + '<span class="b-count">' + escapeHtml(fmtInt(r.count)) + '</span></div>';
+      });
+    }
+    html += '</div>';
+
+    var qs = (Array.isArray(m.unansweredQuestions) ? m.unansweredQuestions : []).filter(Boolean);
+    html += '<div class="card"><div class="section-title" style="margin-top:0">أسئلة لم يستطع البوت الإجابة عليها</div>';
+    html += '<p class="intro" style="margin-bottom:6px">أضف إجابات هذه الأسئلة في قسم «دربني» أو اعتمدها من «المعرفة المقترحة» ليجيب عليها البوت مستقبلاً.</p>';
+    if (!qs.length) {
+      html += '<div class="meta">لا توجد أسئلة بدون إجابة في هذه الفترة.</div>';
+    } else {
+      html += '<ul class="q-list">';
+      qs.forEach(function (it) {
+        html += '<li><span class="q">' + escapeHtml(it.question || '—') + '</span><span class="badges">'
+          + (it.label ? '<span class="badge">' + escapeHtml(it.label) + '</span>' : '')
+          + '<span class="meta">' + escapeHtml(fmtDate(it.at)) + '</span></span></li>';
+      });
+      html += '</ul>';
+    }
+    html += '</div>';
+    $('qualityBody').innerHTML = html;
+
+    var wa = conn && conn.whatsapp;
+    var waState = (wa === 'connected' || wa === 'open') ? { cls: 'green', text: 'متصل' } : { cls: wa === 'unknown' || !wa ? 'grey' : 'red', text: 'غير متصل' };
+    var cm = conn && conn.commerce;
+    var cmState = cm === 'connected' ? { cls: 'green', text: 'متصل' } : (cm === 'error' ? { cls: 'red', text: 'خطأ' } : { cls: 'grey', text: 'غير مربوط' });
+    $('connChips').innerHTML = chip('واتساب', waState) + chip('نظام المتجر (سلة)', cmState);
+  }
+
+  async function loadQuality() {
+    var days = $('daysSelect').value;
+    if (['1', '7', '30'].indexOf(days) === -1) days = '7';
+    try {
+      var data = await api('/api/quality-metrics?days=' + days);
+      renderQuality(data.metrics || {}, data.connections || {});
+    } catch (err) {
+      $('qualityBody').innerHTML = errorBox(err.message || 'تعذر تحميل مؤشرات الجودة');
+    }
+  }
+  loaders.quality = loadQuality;
+  $('daysSelect').addEventListener('change', function () {
+    $('qualityBody').innerHTML = '<div class="loading">جاري التحميل...</div>';
+    loadQuality();
+  });
+
+  // ── Boot ───────────────────────────────────────────────────────────────
+  loadHandoffs(true);
+  setInterval(function () {
+    if (activeTab === 'handoffs' && !document.hidden) loadHandoffs(false);
+  }, 30000);
+})();
+</script>
+</body>
+</html>

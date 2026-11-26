@@ -157,7 +157,8 @@ test('deterministic guard overrides a reviewer pass on the reported semantic dou
       { role: 'user', content: 'باخذ أدوبي وفريبيك' },
       { role: 'assistant', content: 'ما فيه كود خصم شغال حالياً، ونوفر لك خيار تقسيط مع تمارا.' },
     ],
-    config: {},
+    // The installment offer must be store-sourced (Claim Guard 2026-11-26).
+    config: { botInstructions: 'نوفر خيار التقسيط مع تمارا.' },
     logger: silentLogger,
   });
   assert.equal(result.suppressed, true);

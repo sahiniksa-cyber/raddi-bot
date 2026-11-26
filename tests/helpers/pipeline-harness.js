@@ -108,7 +108,8 @@ async function createPipeline() {
 
   async function addTenant(config = {}) {
     const userId = await seedTenant(database);
-    tenants.set(userId, { config: { learningEnabled: false, memoryMessages: 50, model: 'scripted-model', ...config } });
+    const full = { learningEnabled: false, memoryMessages: 50, model: 'scripted-model', ...config };
+    tenants.set(userId, { config: full, base: JSON.parse(JSON.stringify(full)) });
     await database.query(
       `INSERT INTO bot_configs (user_id, config) VALUES ($1, $2::jsonb)
        ON CONFLICT (user_id) DO UPDATE SET config = EXCLUDED.config`,
@@ -120,6 +121,11 @@ async function createPipeline() {
   function setConfig(userId, patch) {
     const t = tenants.get(userId);
     t.config = { ...t.config, ...patch };
+  }
+
+  function resetConfig(userId) {
+    const t = tenants.get(userId);
+    t.config = JSON.parse(JSON.stringify(t.base));
   }
 
   let seq = 0;
@@ -179,6 +185,7 @@ async function createPipeline() {
     llmCalls,
     addTenant,
     setConfig,
+    resetConfig,
     customerSays,
     botSaid,
     run,

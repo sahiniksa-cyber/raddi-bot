@@ -75,7 +75,8 @@ function isAssertive(clause) {
 }
 
 // ── Claim patterns (on normalized text: ة→ه, أإآ→ا, ى→ي) ───────────────────
-const ORDER_SUBJECT_RE = /(?:طلبك|طلبيتك|طلبيه|الطلبيه|طلبكم|الطلب|اوردرك|الاوردر|شحنتك|الشحنه|شحنتكم|طردك|الطرد)/u;
+// «طلب أخوك / طلب رقم …» counts too (word-bounded so the verb «تطلب» does not).
+const ORDER_SUBJECT_RE = /(?:^|[^p{L}])(?:ال)?(?:طلب|طلبك|طلبيتك|طلبيه|طلبكم|طلبه|طلبها|اوردر|اوردرك|شحنه|شحنتك|شحنتكم|طرد|طردك)(?![p{L}])/u;
 const ORDER_STATUS_RE = /(?:تم شحن|انشحن|اتشحن|شحناه|شحنا|بالطريق|في الطريق|خرج للتوصيل|طلع للتوصيل|مع المندوب|عند المندوب|تم تسليم|انسلم|تسلم|وصل|واصل|جاهز|تم تجهيز|تجهز|قيد التجهيز|قيد التوصيل|قيد الشحن|تحت التجهيز|تم الغاء|انلغى|ملغي|ملغى|متاخر|متعطل|عالق|مرتجع|تم استلام|استلمناه|رقم التتبع|رقم تتبع|تتبع الشحنه)/u;
 
 const ETA_VERB_RE = /(?:يوصلك|بيوصلك|راح يوصل|رح يوصل|بيوصل|يوصل|يجيك|بيجيك|يتسلم|تستلمه|تستلمها|بتستلم|التوصيل|توصيله|الشحن)/u;
@@ -98,12 +99,67 @@ const POLICY_FAMILIES = [
   ['exchange', /(?:استبدال|تبديل|تبدله|تبدلها|تستبدل|يستبدل)/u],
   ['warranty', /(?:ضمان|كفاله|مضمون|مكفول)/u],
   ['cancel', /(?:الغاء الطلب|تلغي الطلب|الغاء الاشتراك|سياسه الالغاء)/u],
+  ['installment', /(?:تقسيط|اقساط|قسط|تابي|تمارا|tabby|tamara|ادفع لاحقا|الدفع الاجل|دفع اجل)/u],
 ];
 
 const ACTION_DONE_RE = /(?:(?:تم|تمت)\s+(?:الغاء|استرجاع|ارجاع|استرداد|تحويل المبلغ|رد المبلغ|ارجاع المبلغ|تعديل|تغيير|تفعيل|تجديد|حجز|اضافه|تطبيق الخصم|تطبيق الكوبون|تعويض|شحن طلبك)|(?:^|[^\p{L}])(?:الغيت|لغيت|كنسلت|رجعت لك المبلغ|رجعنا لك المبلغ|حولت لك المبلغ|حولنا لك المبلغ|استرجعت|استرجعنا|فعلت لك|فعلنا لك|جددت لك|جددنا لك|عدلت لك|عدلنا لك|غيرت لك|غيرنا لك|حجزت لك|حجزنا لك|طبقت لك|عوضتك|عوضناك|ضفت لك|اضفت لك|اضفنا لك)(?![\p{L}]))/u;
 
 const BARE_PRICE_RE = /(?:السعر|سعره|سعرها|بسعر|قيمته|قيمتها|يكلف|تكلفته|تكلفتها|التكلفه|المبلغ|الاجمالي|المجموع|الحساب|حسابك)\s*[:：]?\s*(?:هو\s*)?(\d+(?:[.,]\d+)?)(?![\d.,])(?!\s*(?:ريال|ر\.?\s*س|sar|دولار|درهم|%|يوم|ايام|ساع|شهر|اشهر|سن|جيجا|gb))/u;
 const BA_PRICE_RE = /(?:^|\s)بـ?\s?(\d{2,6}(?:[.,]\d+)?)(?![\d.,])(?:\s*(?:بس|فقط))?(?=$|[\s.!،,؟])/u;
+
+const HOURS_CONTEXT_RE = /(?:الساعه|ساعات العمل|ساعات الدوام|الدوام|دوامنا|نفتح|نفتحون|نسكر|نقفل|نغلق|مفتوحين|مفتوح من|نستقبل|الصبح|الصباح|صباحا|العصر|الظهر|ظهرا|المغرب|العشاء|الليل|مساء)/u;
+const CLOCK_NUMBER_RE = /(?:الساعه\s*\d{1,2}(?::\d{2})?|\d{1,2}(?::\d{2})?\s*(?:الصبح|الصباح|صباحا|العصر|الظهر|ظهرا|المغرب|العشاء|الليل|مساء|ص|م)(?![\p{L}])|(?:من|لين|الى|حتى)\s*\d{1,2}(?::\d{2})?(?![\d%]))/gu;
+
+// Currency amounts in a clause: «450 ريال»، «ريال 450»، «بـ 450»، «السعر 450».
+const CLAUSE_PRICE_RE = /(\d+(?:[.,]\d+)?)(?![\d.,])\s*(?:ريال|ر\s*س|sar)|(?:ريال|ر\s*س|sar)\s*(\d+(?:[.,]\d+)?)|(?:^|\s)بـ?\s?(\d{2,6}(?:[.,]\d+)?)(?![\d.,])|(?:السعر|سعره|سعرها|بسعر|قيمته|قيمتها|يصير|صار)\s*(?:بـ?\s?)?(\d+(?:[.,]\d+)?)(?![\d.,])/gu;
+
+const STORE_WIDE_AMOUNT_CONTEXT_RE = /(?:شحن|الشحن|توصيل|التوصيل|رسوم|فوق|اكثر من|يتجاوز|تتجاوز|ضريبه|الضريبه|الحد الادنى)/u;
+
+function productTokens(name) {
+  return (norm(name).match(/[\p{L}\p{N}]+/gu) || []).filter(t => t.length >= 3 && !/^\d+$/.test(t));
+}
+
+/**
+ * Product-scoped prices: when a clause names a specific catalogue product and
+ * states a price, that price must belong to THAT product (or be a store-wide
+ * amount from policies / owner facts) — a real price of product B is not
+ * evidence for product A.
+ */
+function findMisattributedPrices(reply, products = [], nonProductEvidence = '') {
+  const list = (Array.isArray(products) ? products : []).filter(p => p && p.name);
+  if (list.length < 2) return [];
+  const freq = new Map();
+  const toks = list.map((p) => {
+    const set = new Set(productTokens(p.name));
+    for (const t of set) freq.set(t, (freq.get(t) || 0) + 1);
+    return set;
+  });
+  const pricesOf = (p) => {
+    const vals = new Set();
+    const add = (txt) => { for (const v of (digitsToAscii(txt).match(/\d+(?:[.,]\d+)?/g) || [])) vals.add(v.replace(',', '.')); };
+    add(p.price || '');
+    for (const v of Array.isArray(p.variants) ? p.variants : []) { add(v?.price || ''); add(v?.label || ''); }
+    return vals;
+  };
+  const globalNums = new Set((digitsToAscii(norm(nonProductEvidence)).match(/\d+(?:[.,]\d+)?/g) || []).map(v => v.replace(',', '.')));
+  const issues = [];
+  for (const raw of clauses(reply)) {
+    if (!isAssertive(raw)) continue;
+    const c = norm(raw);
+    const named = list.filter((p, i) => [...toks[i]].some(t => freq.get(t) === 1 && c.includes(t)));
+    if (named.length !== 1) continue; // ambiguous or none → the store-wide check applies
+    const allowed = pricesOf(named[0]);
+    for (const m of c.matchAll(CLAUSE_PRICE_RE)) {
+      const v = (m[1] || m[2] || m[3] || m[4] || '').replace(',', '.');
+      // A store-wide amount (shipping fee, free-shipping threshold, tax) only
+      // explains a number when the clause is actually ABOUT that amount —
+      // «يصير العود بـ 300» must not borrow «مجاني فوق 300».
+      const globalOk = STORE_WIDE_AMOUNT_CONTEXT_RE.test(c) && globalNums.has(v);
+      if (v && !allowed.has(v) && !globalOk) issues.push({ type: 'unsupported_price_scope', value: `${named[0].name}:${v}` });
+    }
+  }
+  return issues;
+}
 
 function familyHits(families, text) {
   const t = norm(text);
@@ -131,6 +187,13 @@ function detectCommercialClaims(reply) {
     if (STOCK_RE.test(c)) out.push({ type: 'stock', value: raw, needs: 'stock' });
     for (const fam of familyHits(POLICY_FAMILIES, c)) out.push({ type: 'policy', value: fam, needs: 'family' });
     if (ACTION_DONE_RE.test(c)) out.push({ type: 'action_done', value: raw, needs: 'action' });
+    // Clock times / opening hours: «الساعة 9»، «من 9 الصبح لين 11 الليل».
+    if (HOURS_CONTEXT_RE.test(c)) {
+      for (const n of (c.match(CLOCK_NUMBER_RE) || [])) {
+        const num = (n.match(/\d{1,2}(?::\d{2})?/) || [])[0];
+        if (num) out.push({ type: 'hours', value: num, needs: 'number' });
+      }
+    }
     const bp = c.match(BARE_PRICE_RE) || c.match(BA_PRICE_RE);
     if (bp) out.push({ type: 'price', value: bp[1].replace(',', '.'), needs: 'price' });
   }
@@ -151,7 +214,7 @@ function detectCommercialClaims(reply) {
  * @param {{type:string,text:string,ok?:boolean}[]} [ctx.turnEvidence] verified tool results this turn
  * @returns {{type:string, value:string}[]} unsupported claims
  */
-function findUnsupportedCommercialClaims(reply, { evidenceText = '', priceValues = new Set(), turnEvidence = [] } = {}) {
+function findUnsupportedCommercialClaims(reply, { evidenceText = '', priceValues = new Set(), turnEvidence = [], products = [], nonProductEvidence = '' } = {}) {
   const evidence = norm(factualEvidence(evidenceText));
   const tools = (Array.isArray(turnEvidence) ? turnEvidence : []).filter(e => e && e.ok !== false);
   const toolText = norm(tools.map(e => e.text || '').join('\n'));
@@ -180,6 +243,9 @@ function findUnsupportedCommercialClaims(reply, { evidenceText = '', priceValues
         supported = Boolean(re && (re.test(evidence) || re.test(toolText)));
         break;
       }
+      case 'number':
+        supported = new RegExp(`(?:^|[^\\d])${claim.value}(?![\\d])`).test(`${evidence}\n${toolText}`);
+        break;
       case 'price':
         supported = priceValues.has(claim.value) || new RegExp(`(?:^|[^\\d.])${claim.value.replace('.', '\\.')}(?![\\d])`).test(evidence + '\n' + toolText);
         break;
@@ -188,12 +254,14 @@ function findUnsupportedCommercialClaims(reply, { evidenceText = '', priceValues
     }
     if (!supported) issues.push({ type: `unsupported_${claim.type}`, value: claim.value });
   }
+  for (const issue of findMisattributedPrices(reply, products, nonProductEvidence)) issues.push(issue);
   return issues;
 }
 
 module.exports = {
   detectCommercialClaims,
   findUnsupportedCommercialClaims,
+  findMisattributedPrices,
   factualEvidence,
   NON_FACT_SENTENCE_RE,
 };

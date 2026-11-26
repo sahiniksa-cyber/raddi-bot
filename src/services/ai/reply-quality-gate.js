@@ -325,7 +325,15 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
   // Kill-switch: CLAIM_GUARD_ENABLED=false.
   if (process.env.CLAIM_GUARD_ENABLED !== 'false') {
     try {
-      for (const issue of findUnsupportedCommercialClaims(reply, { evidenceText: fullEvidence, priceValues, turnEvidence })) {
+      const nonProductEvidence = [
+        config.storeDescription, config.workingHours, config.botInstructions,
+        ...selectedPolicyTexts(config, matchedPolicies), turnText,
+      ].map(v => String(v || '')).join('\n');
+      for (const issue of findUnsupportedCommercialClaims(reply, {
+        evidenceText: fullEvidence, priceValues, turnEvidence,
+        products: Array.isArray(config.products) ? config.products : [],
+        nonProductEvidence,
+      })) {
         issues.push(issue);
       }
     } catch (_) { /* grounding must never throw */ }

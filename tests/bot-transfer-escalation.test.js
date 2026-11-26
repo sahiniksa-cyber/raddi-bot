@@ -28,8 +28,11 @@ test('enforceEscalationTag does NOT double-tag when a marker already exists', ()
   assert.equal(enforceEscalationTag(r, cfg, ''), r);
 });
 
-test('enforceEscalationTag adds nothing when there are no escalation contacts', () => {
-  assert.equal(enforceEscalationTag('رح أحوّل طلبك للفريق', {}, ''), 'رح أحوّل طلبك للفريق');
+// Human Handoff (2026-11-26): with no WhatsApp contact the transfer is STILL
+// real — the dashboard inbox is the destination — so the marker is added with
+// a generic name (it can never resolve to a phone; nothing leaks).
+test('enforceEscalationTag still marks a real handoff when there are no escalation contacts', () => {
+  assert.equal(enforceEscalationTag('رح أحوّل طلبك للفريق', {}, ''), 'رح أحوّل طلبك للفريق [تحويل:المسؤول|طلب عميل يحتاج متابعة]');
 });
 
 test('normal reply (no transfer, no customer request) is untouched', () => {
