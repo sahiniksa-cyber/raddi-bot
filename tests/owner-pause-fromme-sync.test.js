@@ -37,7 +37,8 @@ function rawMsg({ id, fromMe, body = 'hi' }) {
   };
 }
 
-test('append batch: ONLY the owner (fromMe) message is processed — customer backlog ignored', () => {
+test('append batch (kill-switch WA_ACCEPT_OFFLINE_APPEND=false): ONLY the owner (fromMe) message is processed', () => {
+  process.env.WA_ACCEPT_OFFLINE_APPEND = 'false';
   const mgr = makeManager();
   const processed = [];
   mgr.processInboundBaileysMessage = (raw, msg) => { processed.push(msg); return Promise.resolve(); };
@@ -51,6 +52,7 @@ test('append batch: ONLY the owner (fromMe) message is processed — customer ba
   assert.equal(processed.length, 1);
   assert.equal(processed[0].fromMe, true);
   assert.equal(processed[0].id.id, 'OWNER1');
+  delete process.env.WA_ACCEPT_OFFLINE_APPEND;
 });
 
 test('notify batch: a normal customer message is still processed', () => {
@@ -62,11 +64,33 @@ test('notify batch: a normal customer message is still processed', () => {
   assert.equal(processed[0].fromMe, false);
 });
 
-test('append batch with ONLY customer messages: nothing processed (no backlog replay)', () => {
+test('append batch: FRESH offline-delivered customer messages are accepted (no message loss on reconnect)', () => {
   const mgr = makeManager();
   const processed = [];
   mgr.processInboundBaileysMessage = (raw, msg) => { processed.push(msg); return Promise.resolve(); };
   mgr.handleMessages({ type: 'append', messages: [rawMsg({ id: 'C1', fromMe: false }), rawMsg({ id: 'C2', fromMe: false })] });
+  assert.equal(processed.length, 2);
+  assert.ok(processed.every(m => m.syncBatch === true));
+});
+
+test('append batch: STALE backlog (older than the sliding cutoff) is still never replayed', () => {
+  const mgr = makeManager();
+  const processed = [];
+  mgr.processInboundBaileysMessage = (raw, msg) => { processed.push(msg); return Promise.resolve(); };
+  const old = rawMsg({ id: 'OLD1', fromMe: false });
+  old.messageTimestamp = nowSec - 3 * 3600;
+  mgr.handleMessages({ type: 'append', messages: [old] });
+  assert.equal(processed.length, 0);
+});
+
+test('newsletter / channel messages are never treated as customer messages', () => {
+  const mgr = makeManager();
+  const processed = [];
+  mgr.processInboundBaileysMessage = (raw, msg) => { processed.push(msg); return Promise.resolve(); };
+  const n = rawMsg({ id: 'N1', fromMe: false });
+  n.key.remoteJid = '120363000000@newsletter';
+  mgr.handleMessages({ type: 'append', messages: [n] });
+  mgr.handleMessages({ type: 'notify', messages: [n] });
   assert.equal(processed.length, 0);
 });
 
@@ -365,4 +389,20 @@ test('markConversationMessagesMutedSkipped no-ops without a conversationId', asy
   const database = { isConfigured: () => true, query: async () => { throw new Error('should not query'); } };
   const res = await markConversationMessagesMutedSkipped({ database, userId: 'u1', conversationId: null });
   assert.equal(res.retired, 0);
+});
+
+test('deploy case: first boot + offline append from many customers is NOT dropped as a bulk backfill', () => {
+  const mgr = makeManager();
+  mgr._hasEverConnected = false;
+  mgr.startupTime = Date.now();
+  const processed = [];
+  mgr.processInboundBaileysMessage = (raw, msg) => { processed.push(msg); return Promise.resolve(); };
+  const msgs = [];
+  for (let i = 0; i < 7; i++) {
+    const m = rawMsg({ id: `D${i}`, fromMe: false });
+    m.key.remoteJid = `96650000${i}@s.whatsapp.net`;
+    msgs.push(m);
+  }
+  mgr.handleMessages({ type: 'append', messages: msgs });
+  assert.equal(processed.length, 7);
 });

@@ -1027,20 +1027,31 @@ class BaileysConnectionManager extends EventEmitter {
     // exactly what triggers the 30-minute owner-pause (escalated_until). The old
     // code dropped the whole batch, so owner-pause NEVER fired for phone replies
     // (only for dashboard sends, which write the pause directly).
-    const ownerSyncOnly = Boolean(event.type && event.type !== 'notify');
-    if (ownerSyncOnly) {
-      this.log('info', 'message', `Baileys ${event.type} batch — honoring fromMe (owner) messages only`);
+    //
+    // OFFLINE DELIVERY (2026-11-26 audit): Baileys rc13 also emits 'append' for
+    // messages WhatsApp queued while this device was OFFLINE
+    // (messages-recv.js: `node.attrs.offline ? 'append' : 'notify'`) — i.e.
+    // every customer message sent during a deploy / reconnect / 440 backoff.
+    // History sync itself arrives on `messaging-history.set`, not here. The old
+    // "fromMe only" rule therefore silently LOST those live customer messages.
+    // They are now accepted under the SAME single staleness rule as 'notify'
+    // (sliding original-timestamp cutoff below) plus the startup-bulk guard and
+    // provider_message_id dedup — so old backlog is still never re-answered.
+    // Kill-switch: WA_ACCEPT_OFFLINE_APPEND=false restores fromMe-only.
+    const syncBatch = Boolean(event.type && event.type !== 'notify');
+    const ownerSyncOnly = syncBatch && process.env.WA_ACCEPT_OFFLINE_APPEND === 'false';
+    if (syncBatch) {
+      this.log('info', 'message', `Baileys ${event.type} batch — ${ownerSyncOnly ? 'honoring fromMe (owner) messages only' : 'accepting fresh offline-delivered messages'}`);
     }
 
     const candidates = [];
     const distinctSenders = new Set();
     for (const message of event.messages) {
       const msg = toWhatsappWebMessage(message);
-      msg.syncBatch = ownerSyncOnly;
-      // In a sync/backlog batch, only the owner's own (fromMe) replies are
-      // honored; synced customer/history messages are ignored to avoid
-      // re-answering old conversations.
+      msg.syncBatch = syncBatch;
       if (ownerSyncOnly && !msg.fromMe) continue;
+      // Channels/newsletters are never customer conversations.
+      if (String(message?.key?.remoteJid || '').endsWith('@newsletter')) continue;
       // LAYER 1 of the staleness guard: SLIDING cutoff relative to NOW (not a
       // frozen-at-startup field). Any message whose ORIGINAL WhatsApp send-time
       // is older than the policy (default 30 min) is dropped the instant it
@@ -1054,7 +1065,10 @@ class BaileysConnectionManager extends EventEmitter {
       if (msg.from) distinctSenders.add(msg.from);
     }
 
-    if (this.shouldDropStartupBulkBatch(candidates, distinctSenders)) {
+    // An explicit OFFLINE-delivery batch ('append', already filtered by the
+    // sliding staleness cutoff) is exactly the "customers wrote during the
+    // deploy" case — dropping it as a bulk backfill would lose those messages.
+    if (!(syncBatch && !ownerSyncOnly) && this.shouldDropStartupBulkBatch(candidates, distinctSenders)) {
       this.log('warn', 'message', `dropped startup bulk batch: ${candidates.length} messages from ${distinctSenders.size} senders within ${Math.round((Date.now() - this.startupTime) / 1000)}s of boot`);
       return;
     }
