@@ -731,6 +731,25 @@ async function markInboundMessageFailed({
 }
 
 /**
+ * Final-attempt companion of markInboundMessageFailed: every inbound message of
+ * this conversation still waiting for the AI is retired as ai_failed in ONE
+ * tenant-scoped statement, so recovery cannot re-run the siblings of a failed
+ * debounced batch (one outage → one holding message).
+ */
+async function markConversationBatchFailed({ database = db, userId, conversationId, error }) {
+  if (!userId || !conversationId || !database.isConfigured()) return { retired: 0 };
+  const r = await database.query(
+    `UPDATE messages
+        SET status = 'ai_failed',
+            raw_payload = COALESCE(raw_payload, '{}'::jsonb) || $3::jsonb
+      WHERE user_id = $1 AND conversation_id = $2
+        AND direction = 'inbound' AND status = 'queued_for_ai'`,
+    [userId, conversationId, JSON.stringify({ aiFailedAt: new Date().toISOString(), batchRetired: true, error: error?.message || String(error || 'AI failed') })],
+  );
+  return { retired: r.rowCount || 0 };
+}
+
+/**
  * Send a canned keyword auto-reply (instant branch). Extracted so the
  * answered-marking invariant (FIX 2) is unit-testable without Redis/Postgres.
  * Deps are injectable; defaults bind to the module's real implementations.
@@ -1215,7 +1234,7 @@ async function processAiReply(job) {
 
     let reply;
     try {
-      reply = String(await ai.getReply(history, { isFirstMsg: history.filter(m => m.role === 'assistant').length === 0, customerProfile, instantAnswered: combinePrefix, escalationPending, conversationState: convStateRow.state, conversationStateCanInject, slaBreach }) || '').trim();
+      reply = String(await ai.getReply(history, { isFirstMsg: history.filter(m => m.role === 'assistant').length === 0, customerProfile, instantAnswered: combinePrefix, escalationPending, conversationState: convStateRow.state, conversationStateCanInject, slaBreach, reviewFailure: 'throw' }) || '').trim();
     } catch (aiErr) {
       if (combinePrefix) {
         // Send the canned part now, but ONLY mark the trigger messages as
@@ -1552,7 +1571,10 @@ async function processAiReply(job) {
     // mark the job completed (return instead of throw) so BullMQ does not
     // retry — and the deterministic jobKey makes the enqueue idempotent.
     const attempts = Number(job?.attemptsMade) || 0;
-    const isFinalAttempt = attempts >= 2;
+    // Follow the queue's REAL attempt budget (QUEUE_JOB_ATTEMPTS), not a
+    // hardcoded 3 — otherwise a raised budget sent the fallback mid-retries.
+    const maxAttempts = Math.max(1, Number(job?.opts?.attempts) || parseInt(process.env.QUEUE_JOB_ATTEMPTS || '3', 10) || 3);
+    const isFinalAttempt = attempts + 1 >= maxAttempts;
     // Anti-duplicate (Path 3): never send the fallback ON TOP of a real reply
     // that was already enqueued this run — that produced "real reply + لحظات من فضلك".
     if (isFinalAttempt && !outgoingEnqueued) {
@@ -1575,10 +1597,22 @@ async function processAiReply(job) {
           sender,
           reply: fallbackText,
           source: 'ai_failure_fallback',
-          preSendReviewRequired: true,
+          // A fixed, merchant-approved holding text carries no facts. Requiring
+          // an LLM pre-send review here made the fallback itself fail during the
+          // very AI outage it exists for (send_failed → customer in silence).
+          preSendReviewRequired: false,
         }, {
           jobKey: fallbackKey,
         });
+
+        // Retire the WHOLE pending batch, not just payload.messageId (the first
+        // message of a debounced batch): otherwise recovery re-ran each sibling
+        // and every run sent ANOTHER fallback under a new key during one outage.
+        await markConversationBatchFailed({
+          userId: payload.userId,
+          conversationId: payload.conversationId,
+          error: err,
+        }).catch(() => {});
 
         logger.warn('fallback', 'AI exhausted retries — sent ai_failure_fallback', {
           attempts,
@@ -1725,6 +1759,7 @@ module.exports = {
   loadPendingInboundMessages,
   loadRecentAssistantReplies,
   markInboundMessageFailed,
+  markConversationBatchFailed,
   markInboundMessagesAnswered,
   markConversationMessagesAutoReplyDisabled,
   markConversationMessagesMutedSkipped,
