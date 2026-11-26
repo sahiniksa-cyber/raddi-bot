@@ -172,3 +172,23 @@ test('staff answer → handoff answered/resolved + PENDING knowledge candidate; 
   const r = retrieveRelevantPolicies({ learnedReplies: approved }, 'التوصيل للرياض متاح؟');
   assert.ok(r.matched.length >= 1);
 });
+
+test('SLA pass reminds ONLY the owning tenant\'s team, once per window', async () => {
+  const { runHandoffSlaPass } = require('../src/workers/handoff-sla-reminder');
+  const c = await seedConversation(database, tenantA, '966500000888@s.whatsapp.net');
+  await H.openHandoff({ database, userId: tenantA, conversationId: c, sender: '966500000888@s.whatsapp.net', reason: H.REASONS.KNOWLEDGE_GAP, question: 'هل يوجد تقسيط؟' });
+  await database.query(`UPDATE conversation_handoffs SET created_at = NOW() - INTERVAL '2 hours' WHERE user_id = $1 AND conversation_id = $2`, [tenantA, c]);
+  const sent = [];
+  const configs = { [tenantA]: { escalationContacts: [{ name: 'الدعم', phone: '0511111111' }] } };
+  const run = () => runHandoffSlaPass({ database, enqueue: async (p, o) => { sent.push({ p, o }); }, loadConfig: async (u) => configs[u] || {}, logger: { error() {} } });
+  const r1 = await run();
+  const mine = sent.filter(s => s.p.conversationId === c);
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].p.userId, tenantA);
+  assert.equal(mine[0].p.escalation, true);
+  assert.match(mine[0].p.reply, /هل يوجد تقسيط؟/);
+  assert.match(mine[0].p.sender, /966511111111/);
+  assert.ok(r1.overdue >= 1);
+  await run();
+  assert.equal(sent.filter(s => s.p.conversationId === c).length, 1, 'not reminded twice inside the SLA window');
+});
