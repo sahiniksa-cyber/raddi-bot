@@ -324,13 +324,25 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
   return Array.from(unique.values());
 }
 
+// The customer-facing text when the bot must NOT answer (no approved source).
+// A natural Saudi CS holding line — never a robotic "the information is not
+// mentioned" — and ALWAYS a real handoff marker: the pipeline turns it into a
+// team escalation when a contact exists, and in every case into a tenant-scoped
+// Human Handoff inbox item that pauses the AI for this conversation until a
+// human answers. Tenant-overridable via config.handoffHoldingMessage.
+const DEFAULT_HANDOFF_HOLDING_MESSAGE = 'أبشر، أتأكد لك من المعلومة وأرجع لك';
+
+function handoffHoldingMessage(config = {}) {
+  const custom = String(config.handoffHoldingMessage || '').replace(/[[\]|]/g, ' ').trim();
+  return custom || DEFAULT_HANDOFF_HOLDING_MESSAGE;
+}
+
 function buildSafeUnknownReply(config = {}, customerText = '') {
   const contact = Array.isArray(config.escalationContacts) ? config.escalationContacts[0] : null;
-  if (!contact) return 'المعلومة غير مذكورة عندي بشكل مؤكد، لذلك ما راح أعطيك جواباً غير مضمون.';
-  const name = String(contact.name || 'المالك').replace(/[|\]]/g, ' ').trim() || 'المالك';
+  const name = String(contact?.name || 'المسؤول').replace(/[|\]]/g, ' ').trim() || 'المسؤول';
   const summary = String(customerText || 'سؤال يحتاج معلومة غير موجودة')
     .replace(/[|\]\n]/g, ' ').trim().slice(0, 80) || 'سؤال يحتاج تأكيد';
-  return `المعلومة غير مذكورة عندي بشكل مؤكد، لذلك بحوّل سؤالك لـ${name} للتأكد. [تحويل:${name}|${summary}]`;
+  return `${handoffHoldingMessage(config)} [تحويل:${name}|${summary}]`;
 }
 
 function buildReviewUnavailableReply() {
@@ -822,6 +834,9 @@ module.exports = {
   buildMerchantGrounding,
   buildQualityReviewMessages,
   buildReviewUnavailableReply,
+  buildSafeUnknownReply,
+  handoffHoldingMessage,
+  DEFAULT_HANDOFF_HOLDING_MESSAGE,
   buildSafeUnknownReply,
   compactQualityGateAudit,
   cleanupFinalReplyDeterministically,

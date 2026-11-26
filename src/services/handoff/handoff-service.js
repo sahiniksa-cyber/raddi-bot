@@ -242,7 +242,10 @@ async function setConversationAi({ database = db, userId, conversationId, enable
   const r = await database.query(
     `UPDATE conversations
         SET ai_disabled = $3,
-            escalated_until = CASE WHEN $3 THEN escalated_until ELSE NULL END
+            -- Disabled → also hold the shared pause gate (shows in the paused
+            -- list; every existing gate honours it). A finite far date, never
+            -- 'infinity' (the paused-list minute arithmetic casts to int).
+            escalated_until = CASE WHEN $3 THEN NOW() + INTERVAL '10 years' ELSE NULL END
       WHERE id = $1 AND user_id = $2`,
     [conversationId, userId, !enabled],
   );

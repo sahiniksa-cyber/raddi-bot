@@ -208,8 +208,17 @@ test('applyGroundingFallback replaces a still-invented hard fact with an honest 
   });
   assert.equal(result.usedFallback, true);
   assert.doesNotMatch(result.reply, /777|سنتين/);
-  assert.match(result.reply, /غير مذكورة|غير موجودة/);
+  assert.match(result.reply, /^أبشر، أتأكد لك من المعلومة وأرجع لك/);
   assert.match(result.reply, /\[تحويل:المالك\|/);
+});
+
+test('safe-unknown reply: natural holding line + a REAL handoff marker even with no contact; tenant-overridable', () => {
+  const noContact = applyGroundingFallback({ reply: 'سعره 999 ريال', customerText: 'كم السعر؟', config: { products: [] } });
+  assert.equal(noContact.usedFallback, true);
+  assert.match(noContact.reply, /^أبشر، أتأكد لك من المعلومة وأرجع لك \[تحويل:/);
+  assert.doesNotMatch(noContact.reply, /غير مذكورة|ما راح أعطيك/);
+  const custom = applyGroundingFallback({ reply: 'سعره 999 ريال', customerText: 'كم؟', config: { products: [], handoffHoldingMessage: 'لحظات أتأكد لك' } });
+  assert.match(custom.reply, /^لحظات أتأكد لك \[تحويل:/);
 });
 
 test('normalizeEmojiSuitability removes emoji in complaints and caps it elsewhere', () => {

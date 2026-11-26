@@ -17,7 +17,13 @@ const { buildEscalationJobKey } = require('../queues/outgoing-job-key');
 const AIClient = require('../../lib/ai-client');
 const { DEFAULT_CONFIG, MODEL_PRICES } = require('../../lib/constants');
 const { buildHistoryForReply } = require('./ai-history');
-const { prepareEscalation } = require('./escalation-routing');
+const { prepareEscalation, extractEscalationRequest } = require('./escalation-routing');
+const {
+  REASONS: HANDOFF_REASONS,
+  openHandoff,
+  isConversationAiDisabled,
+  buildConversationDigest,
+} = require('../services/handoff/handoff-service');
 const { applyDeterministicEscalation } = require('../services/instruction-routing/escalation-rules');
 const { deriveEscalationRulesFromInstructions, reconcileSupportReply, buildNeutralAck } = require('../services/ai/support-contract');
 const { computeSlaBreach } = require('../services/instruction-routing/sla-breach');
@@ -155,6 +161,9 @@ async function resolveConversation({ userId, conversationId, sender }) {
  */
 async function isConversationEscalationMuted({ database = db, userId, conversationId }) {
   if (!userId || !conversationId || !database?.isConfigured?.()) return false;
+  // Manual per-conversation switch (dashboard) wins even if a bulk "resume all"
+  // cleared escalated_until. Own try/catch inside → fail-open pre-migration.
+  if (await isConversationAiDisabled({ database, userId, conversationId })) return true;
   try {
     const result = await database.query(
       `SELECT escalated_until
@@ -1296,6 +1305,11 @@ async function processAiReply(job) {
       }
     }
 
+    // Did the pipeline decide a human is needed (model marker, grounding
+    // fallback marker, or a deterministic policy) — independent of whether a
+    // WhatsApp contact is configured? Captured BEFORE the marker is stripped.
+    const handoffIntended = escalationPolicyMatched || Boolean(extractEscalationRequest(reply));
+
     const escalation = prepareEscalation({
       reply,
       config,
@@ -1467,6 +1481,38 @@ async function processAiReply(job) {
     if (escalation.ownerMessage) {
       const escResult = await forwardTeamEscalation({ escalation, config, conversation, userId, text, escBaseKey, logger });
       escalationDelivered = escResult.delivered === true;
+    }
+
+    // Human Handoff record (2026-11-26): every handoff is ALSO a tenant-scoped
+    // inbox item with its reason + a digest for staff, and (by default) pauses
+    // the AI for THIS conversation until a human answers. The inbox is a real
+    // destination, so a tenant with no WhatsApp contact still gets a truthful
+    // "I'll check and get back to you" (SLA reminders escalate if unattended).
+    if (handoffIntended || escalation.ownerMessage) {
+      const qa = ai.lastDebug?.qualityGate || {};
+      const reason = (qa.hardFallback === true || (Array.isArray(qa.unsupportedClaims) && qa.unsupportedClaims.length))
+        ? HANDOFF_REASONS.UNVERIFIED_CLAIM
+        : customerRequestedEscalation(text) ? HANDOFF_REASONS.CUSTOMER_REQUEST
+          : escalationPolicyMatched ? HANDOFF_REASONS.POLICY_RULE
+            : HANDOFF_REASONS.AI_ESCALATION;
+      const handoff = await openHandoff({
+        userId,
+        conversationId: conversation.id,
+        sender: conversation.sender,
+        reason,
+        question: text,
+        summary: buildConversationDigest(history),
+        details: {
+          unsupportedClaims: Array.isArray(qa.unsupportedClaims) ? qa.unsupportedClaims.slice(0, 10) : [],
+          teamNotified: escalationDelivered,
+          contact: escalation.ownerMessage?.contact?.name || null,
+        },
+        config,
+      });
+      if (handoff.ok && !escalationDelivered) {
+        escalationDelivered = true;
+        logger.info('handoff', 'no WhatsApp team contact — handoff recorded in the dashboard inbox');
+      }
     }
 
     // Blocker 2 + 6 — the Customer-Service Contract is the LAST deterministic gate:
