@@ -68,7 +68,9 @@ test('no backup configured → the original error propagates (job-level retry de
 test('reviewer outage in the live pipeline → retryable AI_REVIEW_UNAVAILABLE, never "try again later" text', () =>
   withEnv({ REPLY_VALIDATOR_ENABLED: 'false', REPLY_QUALITY_GATE_ENABLED: 'true' }, async () => {
     const { ai } = makeClient({}, (model, payload, n) => {
-      if (n === 1) return { choices: [{ message: { content: 'الإرجاع متاح' } }] };
+      // A claim-free draft: the deterministic guard has nothing to block, so the
+      // ONLY safety net left is the (failing) reviewer → must surface an error.
+      if (n === 1) return { choices: [{ message: { content: 'حياك الله، تفضل' } }] };
       throw new Error('reviewer timeout');
     });
     await assert.rejects(

@@ -1,6 +1,7 @@
 'use strict';
 
 const { normalizeArabic } = require('../../../lib/post-process-reply');
+const { findUnsupportedCommercialClaims } = require('./claim-guard');
 const { resolvePricingRules, computePrice, parseAmount } = require('./deterministic-calc');
 
 const DECISIONS = new Set(['pass', 'repair', 'clarify', 'escalate']);
@@ -239,6 +240,10 @@ function extractWordDurationClaims(text) {
   const normalized = normalizeForFacts(text);
   return Array.from(normalized.matchAll(WORD_DURATION_RE))
     .filter(match => {
+      // «يوم الخميس» names a DAY, not a duration (the delivery-date claim is
+      // judged by the Claim Guard). Counting it here wrongly escalated replies.
+      const after = normalized.slice((match.index || 0) + match[0].length);
+      if (/^\s*(?:ال)?(?:سبت|احد|اثنين|ثلاثاء|اربعاء|خميس|جمعه)(?![ء-ي])/.test(after)) return false;
       const start = Math.max(0, (match.index || 0) - 36);
       const end = Math.min(normalized.length, (match.index || 0) + match[0].length + 36);
       return DURATION_CONTEXT_RE.test(normalized.slice(start, end));
@@ -299,11 +304,31 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
   const evidence = fullEvidence;
   const issues = [];
 
+  // Verified results fetched THIS turn from a connected system (e.g. an order
+  // lookup). Carried on the config object by the caller; never from the model.
+  const turnEvidence = Array.isArray(config.turnEvidence) ? config.turnEvidence.filter(e => e && e.ok !== false) : [];
+  const turnText = turnEvidence.map(e => String(e.text || '')).join('\n');
+  const turnClaims = new Set(extractNumericClaims(turnText).map(c => c.key));
+
   for (const claim of extractNumericClaims(reply)) {
+    // A customer-stated PRICE is never evidence ("السعر 10 ريال صح؟" → the bot
+    // must not confirm it by attribution). Attribution still covers durations.
     const supported = evidenceClaims.has(claim.key)
+      || turnClaims.has(claim.key)
       || (claim.group === 'currency' && claim.values.every(v => priceValues.has(v)))
-      || isAttributedCustomerClaim(reply, customerText, claim.raw);
+      || (claim.group !== 'currency' && isAttributedCustomerClaim(reply, customerText, claim.raw));
     if (!supported) issues.push({ type: 'unsupported_numeric', value: claim.raw });
+  }
+
+  // Commercial claims beyond "number + unit": order status, delivery date,
+  // promotions, stock, return/warranty policy, completed actions, bare prices.
+  // Kill-switch: CLAIM_GUARD_ENABLED=false.
+  if (process.env.CLAIM_GUARD_ENABLED !== 'false') {
+    try {
+      for (const issue of findUnsupportedCommercialClaims(reply, { evidenceText: fullEvidence, priceValues, turnEvidence })) {
+        issues.push(issue);
+      }
+    } catch (_) { /* grounding must never throw */ }
   }
 
   for (const duration of extractWordDurationClaims(reply)) {

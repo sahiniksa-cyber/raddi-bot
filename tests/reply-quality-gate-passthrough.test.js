@@ -19,7 +19,9 @@ test('pre-send: flag ON + decision pass → returns ORIGINAL draft, not the para
       openai: fakeOpenAIFinal('نعم، إن الاشتراك لدينا رسمي ومكفول بالكامل'),
       model: 'gpt-4o', draft, customerText: 'الاشتراك مضمون؟',
       history: [{ role: 'assistant', content: 'هلا' }, { role: 'user', content: 'الاشتراك مضمون؟' }],
-      config: {}, logger: { info(){}, warn(){} },
+      // The guarantee must come from the store (Claim Guard, 2026-11-26): an
+      // unsourced «مضمون» is now an unsupported warranty claim.
+      config: { botInstructions: 'اشتراكاتنا رسمية ومضمونة.' }, logger: { info(){}, warn(){} },
     });
     assert.strictEqual(res.reply, draft, 'clean pass must keep the original draft');
   } finally { if (prev === undefined) delete process.env.REVIEW_PASSTHROUGH_ENABLED; else process.env.REVIEW_PASSTHROUGH_ENABLED = prev; }
