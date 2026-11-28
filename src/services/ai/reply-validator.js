@@ -133,8 +133,9 @@ function enforceEscalationTag(reply, config = {}, customerText = '') {
   // طلب العميل الصريح لموظف يبقى يُصعّد.
   if (!explicit && replyAsksCustomerForInfo(text)) return text;
   const contacts = config.escalationContacts || [];
-  if (!contacts.length) return text;                 // لا جهة تصعيد مضبوطة
-  const name = contacts[0].name || 'المالك';
+  // بلا جهة واتساب مضبوطة: التحويل ما زال حقيقياً — يُسجَّل في صندوق «يحتاج
+  // موظف» بالداشبورد ويوقف الرد الآلي لهذه المحادثة (Human Handoff 2026-11-26).
+  const name = contacts.length ? (contacts[0].name || 'المالك') : 'المسؤول';
   const summary = (String(customerText || '').slice(0, 40).replace(/[|\]]/g, ' ').trim()) || 'طلب عميل يحتاج متابعة';
   return `${text.trim()} [تحويل:${name}|${summary}]`;
 }

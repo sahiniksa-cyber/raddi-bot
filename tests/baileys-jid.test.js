@@ -89,7 +89,7 @@ test('Baileys manager schedules only one reconnect for duplicate close updates',
   clearTimeout(manager._retryTimer);
 });
 
-test('Baileys manager ignores history sync message batches', async () => {
+test('Baileys manager ignores STALE backlog in append batches (fresh offline delivery is accepted elsewhere)', async () => {
   const ingested = [];
   const manager = new BaileysConnectionManager({
     userId: 'user-1',
@@ -111,7 +111,7 @@ test('Baileys manager ignores history sync message batches', async () => {
     messages: [{
       key: { id: 'old-1', remoteJid: '966501234567@s.whatsapp.net' },
       message: { conversation: 'old customer message' },
-      messageTimestamp: Math.floor(Date.now() / 1000),
+      messageTimestamp: Math.floor(Date.now() / 1000) - 3 * 3600,
     }],
   });
 

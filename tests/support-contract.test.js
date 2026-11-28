@@ -364,3 +364,33 @@ test('reconcile: never returns an empty customer reply (safety floor)', () => {
   });
   assert.ok(res.reply.trim().length >= 2, `reconciler produced empty reply: "${res.reply}"`);
 });
+
+// ── Regression (2026-11-26 audit): substrings of ordinary words must NOT read as
+// a handoff claim. Each of these turned a correct, grounded answer into the
+// neutral ack «وصلتني رسالتك» in production.
+test('detectActionClaim: ordinary words / customer actions / refund policy are NOT agent claims', () => {
+  for (const t of [
+    'عندنا محول شاحن بسعر 50 ريال.',          // «محول» product
+    'المبلغ يرجع لك خلال 7 أيام عمل.',         // refund policy, subject = money
+    'تقدر تسجل طلبك من الرابط.',              // the CUSTOMER registers
+    'سؤالك حول الضمان، الضمان سنة.',           // «حول» = about
+    'الدفع تحويل بنكي أو مدى',
+    'تقدر ترسل لنا صورة الفاتورة',
+    'تقدر تسأل عن أي منتج',
+  ]) assert.equal(detectActionClaim(t).claimed, false, t);
+});
+
+test('detectActionClaim: real first-person / team promises are still caught', () => {
+  for (const t of [
+    'بحوّل سؤالك للمختص', 'حوّلت طلبك للفريق', 'راح أحولك للمسؤول',
+    'الفريق بيرجع لك', 'بيرد عليك المختص', 'أرجع لك بعد شوي',
+    'رفعت طلبك للدعم', 'نتواصل معك قريب', 'سجلت طلبك',
+  ]) assert.equal(detectActionClaim(t).claimed, true, t);
+});
+
+test('reconcileSupportReply: a grounded answer containing «محول»/refund wording survives intact', () => {
+  for (const t of ['عندنا محول شاحن بسعر 50 ريال.', 'المبلغ يرجع لك خلال 7 أيام عمل.']) {
+    const r = reconcileSupportReply({ reply: t, config: {}, escalationEnqueued: false, customerText: 'سؤال' });
+    assert.equal(r.reply, t);
+  }
+});

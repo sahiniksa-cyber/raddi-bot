@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const { TIMERS } = require('../../lib/constants');
 const { classifyConnectionTruth } = require('../services/whatsapp/connection-truth');
+const { recordHumanAnswer } = require('../services/handoff/handoff-service');
 
 function describeStartState(state = {}) {
   const status = state.status || 'unknown';
@@ -232,20 +233,28 @@ function createBotController({ getUserBot, database = null }) {
               await db.query(
                 `INSERT INTO messages
                    (conversation_id, user_id, sender, direction, role, content, provider_message_id, status, raw_payload)
-                 VALUES ($1, $2, $3, 'outbound', 'assistant', $4, $5, 'sent', $6::jsonb)`,
+                 VALUES ($1, $2, $3, 'outbound', 'assistant', $4, $5, 'sent_by_human', $6::jsonb)`,
+                // status 'sent_by_human': a HUMAN reply — shown as staff (not "AI"),
+                // seen by the takeover/learning logic exactly like a phone reply.
                 [conversationId, userId, sender, text, providerMessageId,
                   JSON.stringify({ source: 'manual_send' })],
               );
               // Owner replied manually → pause the AI on this conversation for
               // 30 minutes so it doesn't talk over the human (mirrors the
-              // fromMe-on-phone behavior). escalated_until may not exist on very
-              // old schemas — fail open.
+              // fromMe-on-phone behavior). Tenant-scoped, and GREATEST never
+              // shortens a longer handoff pause / manual AI-off. Fail open on
+              // very old schemas.
               try {
                 await db.query(
-                  `UPDATE conversations SET escalated_until = NOW() + INTERVAL '30 minutes' WHERE id = $1`,
-                  [conversationId],
+                  `UPDATE conversations
+                      SET escalated_until = GREATEST(COALESCE(escalated_until, NOW()), NOW() + INTERVAL '30 minutes')
+                    WHERE id = $1 AND user_id = $2`,
+                  [conversationId, userId],
                 );
               } catch (_) { /* column missing on old schema — ignore */ }
+              // Close the loop on the Human Handoff (answered) and propose the
+              // reply as a pending knowledge candidate.
+              await recordHumanAnswer({ database: db, userId, conversationId, answer: text, by: 'dashboard' }).catch(() => {});
             }
           } catch (dbErr) {
             // Log but don't fail — message was already sent

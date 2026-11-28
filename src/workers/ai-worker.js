@@ -17,7 +17,21 @@ const { buildEscalationJobKey } = require('../queues/outgoing-job-key');
 const AIClient = require('../../lib/ai-client');
 const { DEFAULT_CONFIG, MODEL_PRICES } = require('../../lib/constants');
 const { buildHistoryForReply } = require('./ai-history');
-const { prepareEscalation } = require('./escalation-routing');
+const { prepareEscalation, extractEscalationRequest } = require('./escalation-routing');
+const {
+  REASONS: HANDOFF_REASONS,
+  openHandoff,
+  isConversationAiDisabled,
+  buildConversationDigest,
+} = require('../services/handoff/handoff-service');
+const { loadApprovedKnowledge } = require('../services/handoff/knowledge-candidates');
+const { isShadowMode, recordShadowDraft } = require('../services/shadow/shadow-mode');
+const {
+  detectOrderIntent,
+  extractOrderRef,
+  lookupOrder,
+  buildOrderPromptBlock,
+} = require('../services/commerce/order-lookup');
 const { applyDeterministicEscalation } = require('../services/instruction-routing/escalation-rules');
 const { deriveEscalationRulesFromInstructions, reconcileSupportReply, buildNeutralAck } = require('../services/ai/support-contract');
 const { computeSlaBreach } = require('../services/instruction-routing/sla-breach');
@@ -31,7 +45,7 @@ const { loadActiveLearnedReplies } = require('../services/learning/owner-reply-l
 const { checkMessageQuota } = require('../services/billing/message-quota');
 const { getPlatformSetting } = require('../services/platform/platform-settings');
 const { installProcessSafetyNet } = require('../runtime/process-safety');
-const { customerRequestedEscalation } = require('../services/ai/reply-validator');
+const { customerRequestedEscalation, detectEscalationIntent } = require('../services/ai/reply-validator');
 const { compactQualityGateAudit } = require('../services/ai/reply-quality-gate');
 const {
   loadConversationState,
@@ -155,6 +169,9 @@ async function resolveConversation({ userId, conversationId, sender }) {
  */
 async function isConversationEscalationMuted({ database = db, userId, conversationId }) {
   if (!userId || !conversationId || !database?.isConfigured?.()) return false;
+  // Manual per-conversation switch (dashboard) wins even if a bulk "resume all"
+  // cleared escalated_until. Own try/catch inside → fail-open pre-migration.
+  if (await isConversationAiDisabled({ database, userId, conversationId })) return true;
   try {
     const result = await database.query(
       `SELECT escalated_until
@@ -487,7 +504,12 @@ async function waitForDatabaseReady({
 
 function buildCombinedInboundText(messages = []) {
   const parts = messages
-    .map(message => String(message.content || '').trim())
+    .map((message) => {
+      const content = String(message.content || '').trim();
+      const quoted = String(message?.raw_payload?.quotedText || '').replace(/s+/g, ' ').trim().slice(0, 300);
+      // A quote-reply: tell the model WHICH earlier message this answers.
+      return content && quoted ? `(رداً على رسالة: «${quoted}») ${content}` : content;
+    })
     .filter(Boolean);
 
   if (parts.length <= 1) return parts[0] || '';
@@ -530,6 +552,69 @@ async function enrichInboundMessagesWithMedia({ messages = [], analyzer, recordU
     }
   }
   return enriched;
+}
+
+/**
+ * Shadow mode: the inbound batch was drafted by the AI but NOT answered by it —
+ * a human answers. Terminal for the AI pipeline (recovery only re-picks
+ * queued_for_ai), and distinct from answered_by_ai in every metric.
+ */
+async function markInboundMessagesShadowed({ database = db, userId, conversationId, messageIds = [] }) {
+  const ids = messageIds.filter(Boolean);
+  if (!userId || !conversationId || !ids.length || !database.isConfigured?.()) return;
+  await database.query(
+    `UPDATE messages
+        SET status = 'ai_shadowed',
+            raw_payload = (COALESCE(raw_payload, '{}'::jsonb) #- '{media,data}' #- '{media,base64}') || $2::jsonb
+      WHERE id = ANY($1::uuid[]) AND user_id = $3 AND conversation_id = $4`,
+    [ids, JSON.stringify({ shadowedAt: new Date().toISOString() }), userId, conversationId],
+  );
+}
+
+/**
+ * Minimal, serializable grounding context for the pre-send boundary: only the
+ * approved/learned knowledge entries that MATCHED this turn (not the whole
+ * knowledge base) and the verified turn evidence.
+ */
+function buildGroundingContext(config = {}, aiConfig = {}, text = '') {
+  try {
+    const { retrieveRelevantPolicies } = require('../services/ai/knowledge-retrieval');
+    const learned = Array.isArray(config.learnedReplies) ? config.learnedReplies : [];
+    const matched = learned.length
+      ? retrieveRelevantPolicies({ learnedReplies: learned }, text).matched.map(m => ({ keyword: m.keyword, reply: m.reply }))
+      : [];
+    return {
+      learnedReplies: matched.slice(0, 6),
+      turnEvidence: Array.isArray(aiConfig.turnEvidence) ? aiConfig.turnEvidence.slice(0, 5) : [],
+    };
+  } catch (_) {
+    return { learnedReplies: [], turnEvidence: [] };
+  }
+}
+
+/** Persist a shadow draft and close the AI job without sending anything. */
+async function finishShadow({ job, userId, conversation, text, draft, decision, audit, enrichedMessages, jobStartedAt, logger }) {
+  await recordShadowDraft({
+    userId,
+    conversationId: conversation.id,
+    customerText: text,
+    draft,
+    decision,
+    audit,
+    latencyMs: Date.now() - jobStartedAt,
+  });
+  await markInboundMessagesShadowed({
+    userId,
+    conversationId: conversation.id,
+    messageIds: enrichedMessages.map(m => m.id),
+  });
+  await updateJobStatus(QUEUE_NAMES.aiReplies, job.id, {
+    status: 'completed_shadow',
+    finished_at: new Date(),
+    attempts: job.attemptsMade + 1,
+  });
+  logger.info('shadow', `shadow draft recorded (${decision}) — nothing sent`);
+  return { shadow: true, decision };
 }
 
 async function markInboundMessagesAnswered({
@@ -731,6 +816,25 @@ async function markInboundMessageFailed({
 }
 
 /**
+ * Final-attempt companion of markInboundMessageFailed: every inbound message of
+ * this conversation still waiting for the AI is retired as ai_failed in ONE
+ * tenant-scoped statement, so recovery cannot re-run the siblings of a failed
+ * debounced batch (one outage → one holding message).
+ */
+async function markConversationBatchFailed({ database = db, userId, conversationId, error }) {
+  if (!userId || !conversationId || !database.isConfigured()) return { retired: 0 };
+  const r = await database.query(
+    `UPDATE messages
+        SET status = 'ai_failed',
+            raw_payload = COALESCE(raw_payload, '{}'::jsonb) || $3::jsonb
+      WHERE user_id = $1 AND conversation_id = $2
+        AND direction = 'inbound' AND status = 'queued_for_ai'`,
+    [userId, conversationId, JSON.stringify({ aiFailedAt: new Date().toISOString(), batchRetired: true, error: error?.message || String(error || 'AI failed') })],
+  );
+  return { retired: r.rowCount || 0 };
+}
+
+/**
  * Send a canned keyword auto-reply (instant branch). Extracted so the
  * answered-marking invariant (FIX 2) is unit-testable without Redis/Postgres.
  * Deps are injectable; defaults bind to the module's real implementations.
@@ -822,6 +926,7 @@ async function sendInstantAutoReply({
 async function processAiReply(job) {
   const payload = job.data || {};
   const logger = createLogger(job.id);
+  const jobStartedAt = Date.now();
   // Tracks whether a real customer reply was already enqueued — guards the
   // final-attempt fallback from sending "لحظات من فضلك" ON TOP of a real reply.
   let outgoingEnqueued = false;
@@ -845,9 +950,14 @@ async function processAiReply(job) {
     // Phase-1 self-learning: attach Q→A pairs harvested from the owner's own
     // manual replies. Per-merchant kill-switch (config.learningEnabled, default
     // ON). Fail-open ([]) — learning must never block a reply.
-    config.learnedReplies = (config.learningEnabled === false)
-      ? []
-      : await loadActiveLearnedReplies({ userId }).catch(() => []);
+    // Human-APPROVED knowledge (staff answers reviewed in the dashboard) is
+    // store knowledge, independent of the auto-learning switch; it comes first
+    // so a newer approved answer outranks an older harvested one.
+    const approvedKnowledge = await loadApprovedKnowledge({ userId }).catch(() => []);
+    config.learnedReplies = [
+      ...approvedKnowledge,
+      ...((config.learningEnabled === false) ? [] : await loadActiveLearnedReplies({ userId }).catch(() => [])),
+    ];
     const conversation = await resolveConversation({
       userId,
       conversationId: payload.conversationId,
@@ -1078,6 +1188,12 @@ async function processAiReply(job) {
     const cannedPrefix = instantMatched.map(m => m.reply).join('\n');
 
     if (instantMatched.length && !hasExtraQuestion && enrichedMessages.length <= 1) {
+      if (isShadowMode(config)) {
+        return await finishShadow({
+          job, userId, conversation, text, draft: cannedPrefix, decision: 'instant_reply',
+          audit: { source: 'auto_reply_keyword' }, enrichedMessages, jobStartedAt, logger,
+        });
+      }
       return await sendInstantAutoReply({
         job, payload, conversation, userId,
         instantReply: cannedPrefix,
@@ -1213,9 +1329,33 @@ async function processAiReply(job) {
       } catch (_) { /* tracing never blocks a reply */ }
     }
 
+    // ── Verified order data (2026-11-26). An order question is answered ONLY
+    // from the store's own system, fetched now, for THIS customer (identity =
+    // the WhatsApp number must own the order). No number → ask once; no
+    // connected system / failure / mismatch → honest handoff. The fetched text
+    // is the ONLY evidence the Claim Guard accepts for status claims.
+    let orderLookup = null;
+    try {
+      const lastBot = [...history].reverse().find(m => m.role === 'assistant');
+      const expectingRef = /رقم\s*(?:طلبك|الطلب|الطلبية|طلبيتك|الاوردر)/.test(String(lastBot?.content || ''));
+      const refInText = extractOrderRef(text, { expectingRef });
+      if (refInText || detectOrderIntent(text)) {
+        const orderRef = refInText || customerProfile?.last_order_ref || null;
+        orderLookup = orderRef
+          ? await lookupOrder({ userId, orderRef, customerPhone: conversation.phone_number || conversation.sender })
+          : { status: 'need_ref' };
+        if (orderLookup.status === 'ok') ai.config.turnEvidence = [orderLookup.evidence];
+        logger.info('commerce', `order lookup → ${orderLookup.status}`);
+      }
+    } catch (lookupErr) {
+      orderLookup = { status: 'error', error: lookupErr.message };
+      logger.warn('commerce', `order lookup failed: ${lookupErr.message}`);
+    }
+    const commerceBlock = buildOrderPromptBlock(orderLookup);
+
     let reply;
     try {
-      reply = String(await ai.getReply(history, { isFirstMsg: history.filter(m => m.role === 'assistant').length === 0, customerProfile, instantAnswered: combinePrefix, escalationPending, conversationState: convStateRow.state, conversationStateCanInject, slaBreach }) || '').trim();
+      reply = String(await ai.getReply(history, { isFirstMsg: history.filter(m => m.role === 'assistant').length === 0, customerProfile, instantAnswered: combinePrefix, escalationPending, conversationState: convStateRow.state, conversationStateCanInject, slaBreach, reviewFailure: 'throw', commerceBlock }) || '').trim();
     } catch (aiErr) {
       if (combinePrefix) {
         // Send the canned part now, but ONLY mark the trigger messages as
@@ -1276,6 +1416,11 @@ async function processAiReply(job) {
         logger.warn('routing', `deterministic escalation failed: ${detErr.message}`);
       }
     }
+
+    // Did the pipeline decide a human is needed (model marker, grounding
+    // fallback marker, or a deterministic policy) — independent of whether a
+    // WhatsApp contact is configured? Captured BEFORE the marker is stripped.
+    const handoffIntended = escalationPolicyMatched || Boolean(extractEscalationRequest(reply));
 
     const escalation = prepareEscalation({
       reply,
@@ -1443,11 +1588,76 @@ async function processAiReply(job) {
     // generation key (conversationId + inbound seq) keeps retries idempotent. A
     // genuine enqueue failure throws → the job retries safely (nothing customer-
     // facing has been enqueued yet), never a false "reached the team" promise.
+    // ── SHADOW MODE: stop here — no team escalation, no handoff/pause, no send.
+    // The contract still runs (as if the handoff were real) so the stored draft
+    // is exactly what the customer WOULD have received.
+    if (isShadowMode(config)) {
+      const wouldHandoff = handoffIntended || Boolean(escalation.ownerMessage);
+      let shadowDraft = customerReply;
+      try {
+        shadowDraft = reconcileSupportReply({
+          reply: customerReply, config, escalationEnqueued: wouldHandoff,
+          escalationPolicyMatched: escalationPolicyMatched && wouldHandoff, customerText: text,
+        }).reply;
+      } catch (_) { shadowDraft = buildNeutralAck(); }
+      const qa = ai.lastDebug?.qualityGate || {};
+      return await finishShadow({
+        job, userId, conversation, text, draft: shadowDraft,
+        decision: wouldHandoff ? 'handoff' : 'answer',
+        audit: {
+          model: ai.lastDebug?.model || null,
+          fallbackModelUsed: ai.lastDebug?.fallbackModelUsed || null,
+          unsupportedClaims: Array.isArray(qa.unsupportedClaims) ? qa.unsupportedClaims.slice(0, 10) : [],
+          qualityDecision: qa.decision || null,
+          policyMatched: escalationPolicyMatched,
+        },
+        enrichedMessages, jobStartedAt, logger,
+      });
+    }
+
     const escBaseKey = `${conversation.id}-${generatedAgainstSeqValue == null ? (payload.messageId || 'na') : generatedAgainstSeqValue}`;
     let escalationDelivered = false;
     if (escalation.ownerMessage) {
       const escResult = await forwardTeamEscalation({ escalation, config, conversation, userId, text, escBaseKey, logger });
       escalationDelivered = escResult.delivered === true;
+    }
+
+    // Human Handoff record (2026-11-26): every handoff is ALSO a tenant-scoped
+    // inbox item with its reason + a digest for staff, and (by default) pauses
+    // the AI for THIS conversation until a human answers. The inbox is a real
+    // destination, so a tenant with no WhatsApp contact still gets a truthful
+    // "I'll check and get back to you" (SLA reminders escalate if unattended).
+    if (handoffIntended || escalation.ownerMessage) {
+      const qa = ai.lastDebug?.qualityGate || {};
+      const commerceDown = orderLookup && ['error', 'not_connected', 'identity_mismatch'].includes(orderLookup.status);
+      const reason = commerceDown ? HANDOFF_REASONS.COMMERCE_UNAVAILABLE
+        : (qa.hardFallback === true || (Array.isArray(qa.unsupportedClaims) && qa.unsupportedClaims.length))
+        ? HANDOFF_REASONS.UNVERIFIED_CLAIM
+        : (customerRequestedEscalation(text) || detectEscalationIntent(text)) ? HANDOFF_REASONS.CUSTOMER_REQUEST
+          : escalationPolicyMatched ? HANDOFF_REASONS.POLICY_RULE
+            : HANDOFF_REASONS.AI_ESCALATION;
+      const handoff = await openHandoff({
+        userId,
+        conversationId: conversation.id,
+        sender: conversation.sender,
+        reason,
+        question: text,
+        summary: buildConversationDigest(history),
+        details: {
+          unsupportedClaims: Array.isArray(qa.unsupportedClaims) ? qa.unsupportedClaims.slice(0, 10) : [],
+          teamNotified: escalationDelivered,
+          contact: escalation.ownerMessage?.contact?.name || null,
+        },
+        config,
+        // Pause the AI only when a human was actually notified (team contact).
+        // With the dashboard inbox as the ONLY destination nobody may be
+        // watching, so the bot must not go silent for hours (review finding).
+        ...(escalationDelivered ? {} : { pausesAi: false }),
+      });
+      if (handoff.ok && !escalationDelivered) {
+        escalationDelivered = true;
+        logger.info('handoff', 'no WhatsApp team contact — handoff recorded in the dashboard inbox');
+      }
     }
 
     // Blocker 2 + 6 — the Customer-Service Contract is the LAST deterministic gate:
@@ -1514,6 +1724,10 @@ async function processAiReply(job) {
       preSendReviewRequired: true,
       handoffAcknowledgement: escalationDelivered,
       generatedAgainstSeq: generatedAgainstSeqValue,
+      // The pre-send boundary re-checks grounding with a FRESH tenant config;
+      // it must see the same approved knowledge matched now and the verified
+      // turn evidence, or a correct answer would be blocked there.
+      groundingContext: buildGroundingContext(config, ai.config, text),
     }, {
       jobKey: String(replyMessageId),
       delay: replyDelayMs,
@@ -1552,7 +1766,10 @@ async function processAiReply(job) {
     // mark the job completed (return instead of throw) so BullMQ does not
     // retry — and the deterministic jobKey makes the enqueue idempotent.
     const attempts = Number(job?.attemptsMade) || 0;
-    const isFinalAttempt = attempts >= 2;
+    // Follow the queue's REAL attempt budget (QUEUE_JOB_ATTEMPTS), not a
+    // hardcoded 3 — otherwise a raised budget sent the fallback mid-retries.
+    const maxAttempts = Math.max(1, Number(job?.opts?.attempts) || parseInt(process.env.QUEUE_JOB_ATTEMPTS || '3', 10) || 3);
+    const isFinalAttempt = attempts + 1 >= maxAttempts;
     // Anti-duplicate (Path 3): never send the fallback ON TOP of a real reply
     // that was already enqueued this run — that produced "real reply + لحظات من فضلك".
     if (isFinalAttempt && !outgoingEnqueued) {
@@ -1575,10 +1792,32 @@ async function processAiReply(job) {
           sender,
           reply: fallbackText,
           source: 'ai_failure_fallback',
-          preSendReviewRequired: true,
+          // A fixed, merchant-approved holding text carries no facts. Requiring
+          // an LLM pre-send review here made the fallback itself fail during the
+          // very AI outage it exists for (send_failed → customer in silence).
+          preSendReviewRequired: false,
         }, {
           jobKey: fallbackKey,
         });
+
+        // Retire the WHOLE pending batch, not just payload.messageId (the first
+        // message of a debounced batch): otherwise recovery re-ran each sibling
+        // and every run sent ANOTHER fallback under a new key during one outage.
+        await markConversationBatchFailed({
+          userId: payload.userId,
+          conversationId: payload.conversationId,
+          error: err,
+        }).catch(() => {});
+        // The questions are NOT answered — put them in front of a human.
+        await openHandoff({
+          userId: payload.userId,
+          conversationId: payload.conversationId,
+          sender: payload.sender || '',
+          reason: HANDOFF_REASONS.AI_UNAVAILABLE,
+          question: String(payload.text || '').slice(0, 500),
+          details: { error: String(err?.message || err).slice(0, 300), attempts: attempts + 1 },
+          config,
+        }).catch(() => {});
 
         logger.warn('fallback', 'AI exhausted retries — sent ai_failure_fallback', {
           attempts,
@@ -1725,6 +1964,9 @@ module.exports = {
   loadPendingInboundMessages,
   loadRecentAssistantReplies,
   markInboundMessageFailed,
+  markInboundMessagesShadowed,
+  buildGroundingContext,
+  markConversationBatchFailed,
   markInboundMessagesAnswered,
   markConversationMessagesAutoReplyDisabled,
   markConversationMessagesMutedSkipped,

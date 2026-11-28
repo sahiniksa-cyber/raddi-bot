@@ -47,6 +47,7 @@ const { detectApiKeyError } = require('./controllers/health.controller');
 const { createQueueRoutes } = require('./routes/queue.routes');
 const { createInstagramRoutes } = require('./routes/instagram.routes');
 const { createCampaignRoutes } = require('./routes/campaign.routes');
+const { createCareRoutes } = require('./routes/care.routes');
 const { RuntimeBot, cleanupRuntimeStorage, resolveConfigForAI } = require('./services/bot/runtime-bot');
 const { createBillingAccessGate, createBillingApiGate } = require('./middleware/billing-access');
 const { getBillingSettings } = require('./services/billing/billing-settings');
@@ -64,6 +65,7 @@ const { createOutgoingWhatsappWorker, startOutgoingRequeueLoop } = require('./wo
 const { createCampaignWorker, recoverCampaignDeliveries } = require('./workers/campaign-worker');
 const { closeCampaignQueue } = require('./queues/campaign-queue');
 const { recoverQueuedAiReplyJobs } = require('./workers/ai-recovery');
+const { startHandoffSlaLoop } = require('./workers/handoff-sla-reminder');
 const { getQueues } = require('./queues/message-queue');
 const { HealthMonitor, setActiveMonitor } = require('./services/monitoring/health-monitor');
 const { createAlertDispatcher } = require('./services/monitoring/alerts');
@@ -385,10 +387,13 @@ function createApp() {
   app.use(createAdminRoutes(routeDeps));
   app.use(createBillingRoutes(routeDeps));
   app.get('/billing', requireAuth, (req, res) => res.sendFile(path.join(process.cwd(), 'dashboard', 'billing.html')));
+  app.get('/care', requireAuth, (req, res) => res.sendFile(path.join(process.cwd(), 'dashboard', 'care.html')));
   app.get('/', requireAuth, createBillingAccessGate({ settings: billingSettings }), (req, res, next) => next());
   app.use(createDashboardRoutes(routeDeps));
   app.use('/api', createBillingApiGate({ settings: billingSettings }));
   app.use(createQueueRoutes(routeDeps));
+  // Customer care: handoff inbox, AI switch, knowledge approval, shadow mode, quality dashboard.
+  app.use(createCareRoutes(routeDeps));
   app.use(createCampaignRoutes({ ...routeDeps, database: db }));
   // Instagram module (isolated; every route self-guards on INSTAGRAM_ENABLED).
   // The webhook is in RAW_BODY_PATHS above and mounts its own express.raw.
@@ -1023,6 +1028,8 @@ async function main() {
   // via advisory lock, batched). Prevents the unbounded messages/jobs growth
   // that caused the 2026-07-07 disk-full outage. Timer is unref'd.
   startRetentionLoop({ db });
+  // Human Handoff SLA reminders (default every 5 min; HANDOFF_SLA_INTERVAL_MS=0 disables).
+  startHandoffSlaLoop();
 
   // Start outgoing worker after the dashboard is available.
   if (process.env.OUTGOING_WORKER_DISABLED !== 'true') {

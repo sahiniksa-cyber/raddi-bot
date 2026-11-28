@@ -179,3 +179,19 @@ test('getProfile returns null when database is not configured', async () => {
   const out = await getProfile({ conversationId: 'c1', userId: 'u1', database: fake });
   assert.equal(out, null);
 });
+
+// ── Regression (2026-11-26 audit): conservative name capture + Arabic order refs ──
+test('extractFromText: «انا ابي…» is NOT a name; explicit intro is', () => {
+  const { extractFromText } = require('../src/workers/profile-extractor');
+  assert.deepEqual(extractFromText('انا ابي اشتري اشتراك'), {});
+  assert.deepEqual(extractFromText('انا متضايق من الطلب'), {});
+  assert.equal(extractFromText('اسمي نورة وابي اسأل عن الطلب').name, 'نورة');
+  assert.equal(extractFromText('اسمي محمد العتيبي').name, 'محمد العتيبي');
+  assert.equal(extractFromText('أنا سارة').name, 'سارة');
+});
+
+test('extractFromText: «رقم طلبي 2456781» captures the order ref', () => {
+  const { extractFromText } = require('../src/workers/profile-extractor');
+  assert.equal(extractFromText('رقم طلبي 2456781').last_order_ref, '2456781');
+  assert.equal(extractFromText('طلب رقم 12345').last_order_ref, '12345');
+});

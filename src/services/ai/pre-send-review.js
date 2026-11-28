@@ -213,6 +213,7 @@ async function reviewOutgoingReplyBeforeSend({
     history: context.history,
     customerText: context.customerText,
     source: payload.source || 'ai_reply',
+    groundingContext: payload.groundingContext || null,
   });
   const suppressed = reviewed?.suppressed === true;
   const reply = suppressed ? '' : String(reviewed?.reply || '').trim();

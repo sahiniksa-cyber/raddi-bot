@@ -3,6 +3,7 @@
 const db = require('../db/client');
 const { enqueueAiReply } = require('../queues/message-queue');
 const { getQueues } = require('../queues/message-queue');
+const { REASONS: HANDOFF_REASONS, openHandoff } = require('../services/handoff/handoff-service');
 
 async function markPersistedAiJobQueued(database, jobKey) {
   if (!database.isConfigured?.() || !jobKey) return;
@@ -59,12 +60,31 @@ async function expireStaleQueuedMessages({
             raw_payload = COALESCE(raw_payload, '{}'::jsonb) || $1::jsonb
       WHERE direction = 'inbound'
         AND status = 'queued_for_ai'
-        AND created_at < NOW() - ($2 * interval '1 millisecond')`,
+        AND created_at < NOW() - ($2 * interval '1 millisecond')
+      RETURNING user_id, conversation_id, sender, content, channel_id`,
     [
       JSON.stringify({ aiExpiredAt: new Date().toISOString(), reason: 'expired_unprocessed' }),
       safeMaxAgeMs,
     ],
   );
+  // Retired ≠ forgotten: every conversation that had an unanswered message is
+  // put in front of a human (one open handoff per conversation — idempotent).
+  const seen = new Set();
+  for (const row of result.rows || []) {
+    if (!row?.user_id || !row?.conversation_id) continue;
+    const key = `${row.user_id}:${row.conversation_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    await openHandoff({
+      database,
+      userId: row.user_id,
+      conversationId: row.conversation_id,
+      channelId: row.channel_id || 'whatsapp',
+      sender: row.sender || '',
+      reason: HANDOFF_REASONS.UNANSWERED_EXPIRED,
+      question: String(row.content || '').slice(0, 500),
+    }).catch(() => {});
+  }
   return { expired: result.rowCount || 0 };
 }
 

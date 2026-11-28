@@ -9,7 +9,8 @@ const aiWorker = fs.readFileSync(path.join(__dirname, '..', 'src', 'workers', 'a
 const outgoingWorker = fs.readFileSync(path.join(__dirname, '..', 'src', 'workers', 'outgoing-whatsapp-worker.js'), 'utf8');
 
 test('every AI-worker customer-reply source opts into final pre-send review', () => {
-  for (const source of ['auto_reply_keyword', 'ai_reply', 'ai_failure_fallback']) {
+  // ai_failure_fallback is deliberately excluded — see the next test.
+  for (const source of ['auto_reply_keyword', 'ai_reply']) {
     const sourceIndex = aiWorker.indexOf(`source: '${source}'`);
     assert.ok(sourceIndex >= 0, `${source} payload exists`);
     const payloadTail = aiWorker.slice(sourceIndex, sourceIndex + 180);
@@ -29,4 +30,13 @@ test('normal and @lid paths review before their WhatsApp send calls', () => {
     'normal path must not send the unreviewed payload variable');
   assert.doesNotMatch(lidBlock, /sendMessage\(sender, reply\)/,
     '@lid path must not send the unreviewed payload variable');
+});
+
+// The AI-outage holding message is a fixed, fact-free merchant text. It must
+// NOT depend on an LLM review: during an AI outage that review fails too and
+// the holding message never reached the customer (2026-11-26 audit).
+test('ai_failure_fallback does NOT depend on an LLM pre-send review', () => {
+  const sourceIndex = aiWorker.indexOf("source: 'ai_failure_fallback'");
+  assert.ok(sourceIndex >= 0);
+  assert.match(aiWorker.slice(sourceIndex, sourceIndex + 500), /preSendReviewRequired:\s*false/);
 });

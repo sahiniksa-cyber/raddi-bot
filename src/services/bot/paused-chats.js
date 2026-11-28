@@ -43,7 +43,8 @@ async function resumePausedChat(db, userId, sender = null) {
       `UPDATE conversations
           SET escalated_until = NULL
         WHERE user_id = $1
-          AND sender = $2`,
+          AND sender = $2
+          AND ai_disabled IS NOT TRUE`,
       [userId, sender],
     );
     return result?.rowCount || 0;
@@ -52,7 +53,8 @@ async function resumePausedChat(db, userId, sender = null) {
     `UPDATE conversations
         SET escalated_until = NULL
       WHERE user_id = $1
-        AND escalated_until IS NOT NULL`,
+        AND escalated_until IS NOT NULL
+        AND ai_disabled IS NOT TRUE`,
     [userId],
   );
   return result?.rowCount || 0;

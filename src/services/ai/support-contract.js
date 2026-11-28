@@ -42,20 +42,40 @@ function killed() {
 // Natural-language phrases where the bot claims a handoff / review / callback /
 // registration ACTUALLY happened. These are truthful ONLY when a real escalation
 // was enqueued; otherwise they are a false promise (the exact production defect).
+//
+// Every pattern is anchored at a WORD START (`(?<!\p{L})`) and requires the
+// agent's own (first-person / future / team) verb form. Without the anchor,
+// substrings of ordinary words fired: «محوّل» (an adapter product) matched the
+// transfer verb, «حول الضمان» ("about") matched it too, «تسجل طلبك» (YOU place
+// the order) matched "I'll register", and a REFUND POLICY «المبلغ يرجع لك»
+// matched "someone gets back to you" — each turning a correct, grounded answer
+// into the neutral ack. A claim must be the agent/team promising an action.
+const WS = '(?<!\\p{L})';
+const FUT = '(?:(?:سوف|راح|رح)\\s+)?';
+const PERSON = '(?:ال)?(?:فريق|مختص|مسؤول|مسئول|موظف|دعم|[إا]دار[ةه]|قسم|مدير|مالك|زملائي|زملاءنا|أحد|احد)';
 const ACTION_CLAIM_RES = [
-  // transfer: أحوّلك / بحوّلك / حوّلت طلبك / نحوّلك
-  /(?:ب|س|سوف|راح|رح)?\s*[أان]?حوّ?ل(?:ك|كم|نا|ه|ها|ت)?/u,
-  // raise / send / notify a team: أرفع/بأرفع/رفعت/أرسل للإدارة/بلّغت/صعّدت
-  /(?:ب|س|سوف|راح|رح)?\s*[أان]?(?:رفع|رسل|بلّ?غ|صعّ?د)(?:ت|ه|ها)?[^\n.؟!،]{0,20}(?:لل|ال|مع\s*ال)?(?:[إا]دار[ةه]|فريق|مختص|مسؤول|مسئول|دعم|قسم|مدير|مالك)/u,
+  // transfer: أحوّلك / بحوّلك / بحوّل سؤالك / حوّلت طلبك / نحوّلك / راح أحوّلك.
+  // Bare «حول/حوّل» (the preposition "about", or an imperative) is excluded by
+  // requiring either an agent prefix (أ/ن/ب/س) or an object/past suffix.
+  new RegExp(`${WS}${FUT}(?:(?:ب|س)?[أان]حوّ?ل|بحوّ?ل|سحوّ?ل)(?:ك|كم|ه|ها|ت|تك|ته|تها)?(?!\\p{L})`, 'u'),
+  new RegExp(`${WS}حوّ?ل(?:ك|كم|ت|تك|ته|تها|نا)(?!\\p{L})`, 'u'),
+  // raise / send / notify a team: أرفع/بأرفع/رفعت/أرسل للإدارة/بلّغت/صعّدت — first person / team only.
+  new RegExp(`${WS}${FUT}(?:(?:ب|س)?[أان]|ب|س)?(?:رفع|رسل|بلّ?غ|صعّ?د)(?:ت|نا|ه|ها)?(?!\\p{L})[^\\n.؟!،]{0,20}(?:لل|ال|مع\\s*ال)?(?:[إا]دار[ةه]|فريق|مختص|مسؤول|مسئول|دعم|قسم|مدير|مالك)`, 'u'),
   // review-then-return copout: بأراجع الإدارة / أراجع ... وأرجع لك
-  /(?:ب|س|سوف|راح|رح)?\s*[أا]?راجع[^\n.؟!،]{0,25}(?:[إا]دار[ةه]|مختص|مسؤول|مسئول|دعم|أرجع\s*لك|ارجع\s*لك|أكلمك|اكلمك|أرد\s*عليك|ارد\s*عليك)/u,
-  // register the request: بسجل طلبك / سجّلت طلبك / بأخذ بياناتك
-  /(?:ب|س|سوف|راح|رح)?\s*[أان]?(?:سجّ?ل|أخذ|اخذ|آخذ)[^\n.؟!،]{0,15}(?:طلب|بيانات|معلومات)/u,
-  // callback promise: يتواصل/بيتواصل معك / يرجع لك / يتم الرد عليك / بيردون عليك
-  /(?:ب?ي|ن|بي)(?:تواصل|تواصلون|رجع|ردون|رد)[^\n.؟!،]{0,15}(?:معك|عليك|لك)/u,
+  new RegExp(`${WS}${FUT}(?:ب|س)?[أان]?راجع(?!\\p{L})[^\\n.؟!،]{0,25}(?:[إا]دار[ةه]|مختص|مسؤول|مسئول|دعم|أرجع\\s*لك|ارجع\\s*لك|أكلمك|اكلمك|أرد\\s*عليك|ارد\\s*عليك)`, 'u'),
+  // register the request: بسجل طلبك / سجّلت طلبك / بأخذ بياناتك — NOT «تسجل طلبك» (customer does it).
+  new RegExp(`${WS}${FUT}(?:(?:ب|س)?[أان]|ب|س)(?:سجّ?ل|خذ|اخذ|آخذ)(?:ت|نا)?(?!\\p{L})[^\\n.؟!،]{0,15}(?:طلب|بيانات|معلومات)`, 'u'),
+  new RegExp(`${WS}سجّ?لت(?:\\s+لك)?\\s+(?:طلب|بيانات|معلومات)`, 'u'),
+  // callback promise by a PERSON: بيتواصل معك / نتواصل معك (only people contact you).
+  new RegExp(`${WS}${FUT}(?:بي|ي|ن|بن|ب[أا]|[أا])تواصل(?:ون)?(?!\\p{L})[^\\n.؟!،]{0,15}(?:معك|معاك|عليك)`, 'u'),
+  // «يرجع/يرد لك» only when a PERSON is the subject (before or after) — «المبلغ يرجع لك» is a refund policy, not a callback.
+  new RegExp(`${PERSON}(?!\\p{L})[^\\n.؟!،]{0,20}${WS}(?:بي|ي|ب|راح\\s+ي|رح\\s+ي)(?:رجع|رد|ردون|كلم)(?:ون)?(?!\\p{L})[^\\n.؟!،]{0,8}(?:لك|عليك|ك)`, 'u'),
+  new RegExp(`${WS}(?:بي|ي|راح\\s+ي|رح\\s+ي)(?:رجع|رد|ردون|كلم)(?:ون)?(?!\\p{L})\\s*(?:لك|عليك|معك)\\s+${PERSON}`, 'u'),
+  // first-person callback: أرجع لك / برجع لك / نرد عليك / أكلمك
+  new RegExp(`${WS}${FUT}(?:(?:ب|س)?[أان]|ب)(?:رجع|رد)(?!\\p{L})\\s*(?:لك|عليك)`, 'u'),
   /يتم\s*(?:الرد|التواصل)\s*(?:عليك|معك)/u,
-  // ask a specialist: بسأل المختص / أسأل المسؤول
-  /(?:ب|س|سوف)?\s*[أا]?سأل[^\n.؟!،]{0,12}(?:المختص|مختص|المسؤول|مسؤول|الإدار[ةه]|الادار[ةه])/u,
+  // ask a specialist: بسأل المختص / أسأل المسؤول — first person only («تسأل» excluded).
+  new RegExp(`${WS}${FUT}(?:(?:ب|س)?[أان]|ب|س)سأل(?!\\p{L})[^\\n.؟!،]{0,12}(?:المختص|مختص|المسؤول|مسؤول|الإدار[ةه]|الادار[ةه])`, 'u'),
 ];
 
 function detectActionClaim(text) {

@@ -9,6 +9,7 @@
 
 const dbDefault = require('../../db/client');
 const { enqueueOutgoingWhatsapp } = require('../../queues/message-queue');
+const { recordHumanAnswer } = require('../handoff/handoff-service');
 
 const BRIDGE_WINDOW_MS = parseInt(process.env.ESCALATION_BRIDGE_WINDOW_MS || String(60 * 60 * 1000), 10);
 
@@ -206,6 +207,12 @@ async function relayResolutionToCustomer({
       WHERE user_id = $1 AND customer_sender = $2 AND resolved_at IS NULL`,
     [userId, thread.customer_sender],
   ).catch(() => {});
+
+  // The team's answer closes the Human Handoff and becomes a knowledge
+  // candidate (pending the merchant's approval — never auto-trusted).
+  await recordHumanAnswer({
+    database, userId, conversationId, answer: teamAnswer, by: 'team_group', resolve: true,
+  }).catch(() => {});
 
   // Hand the conversation back to the AI immediately.
   await database.query(

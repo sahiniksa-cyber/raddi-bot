@@ -9,6 +9,7 @@ const promptEditService = require('../prompt-edit/prompt-edit.service');
 const { claimGroupAction } = require('./group-action-dedup');
 const { isCustomerBlocked } = require('./do-not-reply');
 const { isAutoReplyEnabled } = require('../bot/auto-reply-control');
+const { recordHumanAnswer } = require('../handoff/handoff-service');
 
 // Builds an AIClient bound to a merchant's config — used by the prompt-edit
 // handler to smart-merge edits. Lazy-required to avoid a heavy import on the
@@ -82,6 +83,8 @@ function toSafeRawPayload(msg, { includeMediaData = true } = {}) {
     hasMedia: !!msg?.hasMedia,
     media: includeMediaData ? media : compactMediaForStorage(media),
     deviceType: msg?.deviceType || null,
+    // Quote-reply context for the AI (text of the message being answered).
+    quotedText: msg?.quotedText ? String(msg.quotedText).slice(0, 500) : null,
   };
 }
 
@@ -827,6 +830,14 @@ class MessageIngestService {
       }
     } catch (e) {
       this.logger?.warn?.('owner-pause', `failed to set pause: ${e.message}`);
+    }
+
+    // The owner answered from the phone: mark the open Human Handoff answered
+    // and propose the answer as a (pending-review) knowledge candidate.
+    if (saved?.conversationId && String(text || '').trim()) {
+      await recordHumanAnswer({
+        database: this.db, userId, conversationId: saved.conversationId, answer: text, by: 'owner_phone',
+      }).catch(() => {});
     }
 
     return {

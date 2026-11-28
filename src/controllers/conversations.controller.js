@@ -48,7 +48,10 @@ function normalizeMessage(row) {
     else mediaKind = kindRaw || 'other';
   }
   return {
-    speaker: row.role === 'assistant' || row.direction === 'outbound' ? 'AI' : 'العميل',
+    // A human (owner phone / dashboard manual / team relay) is never labelled "AI".
+    speaker: (row.status === 'sent_by_human' || row.raw_payload?.source === 'manual_send')
+      ? 'موظف'
+      : (row.role === 'assistant' || row.direction === 'outbound' ? 'AI' : 'العميل'),
     role: row.role,
     direction: row.direction,
     content: row.content || '',

@@ -1,6 +1,7 @@
 'use strict';
 
 const { normalizeArabic } = require('../../../lib/post-process-reply');
+const { findUnsupportedCommercialClaims } = require('./claim-guard');
 const { resolvePricingRules, computePrice, parseAmount } = require('./deterministic-calc');
 
 const DECISIONS = new Set(['pass', 'repair', 'clarify', 'escalate']);
@@ -239,6 +240,10 @@ function extractWordDurationClaims(text) {
   const normalized = normalizeForFacts(text);
   return Array.from(normalized.matchAll(WORD_DURATION_RE))
     .filter(match => {
+      // «يوم الخميس» names a DAY, not a duration (the delivery-date claim is
+      // judged by the Claim Guard). Counting it here wrongly escalated replies.
+      const after = normalized.slice((match.index || 0) + match[0].length);
+      if (/^\s*(?:ال)?(?:سبت|احد|اثنين|ثلاثاء|اربعاء|خميس|جمعه)(?![ء-ي])/.test(after)) return false;
       const start = Math.max(0, (match.index || 0) - 36);
       const end = Math.min(normalized.length, (match.index || 0) + match[0].length + 36);
       return DURATION_CONTEXT_RE.test(normalized.slice(start, end));
@@ -284,6 +289,26 @@ function isAttributedCustomerClaim(reply, customerText, claimRaw) {
     && /حسب كلامك|بحسب رسالتك|مثل ما ذكرت|مثل ما قلت|انت ذكرت|ذكرت انك|تقول انك/.test(replyNorm);
 }
 
+const REJECTION_CLAUSE_RE = /(?:^|\s)[وف]?(?:ما|مو|مب|لا|ليس|مافي|مافيه|ماعندي|ماعندنا|غير|بدون|ما اقدر|ما نقدر|ما يمدي|اذا|لو|ان كان|يمكن تقصد|قصدك)(?=\s|$)/;
+
+const REJECTION_AFTER_RE = /(?:^|\s)(?:مو|مب|ليس|غير)\s*(?:موجود|صحيح|متوفر|معتمد|دقيق)|(?:^|\s)(?:غلط|خطا|غير صحيح)(?=\s|$)/;
+
+function isRejectedCustomerFigure(reply, customerText, claim) {
+  const customerDigits = new Set((normalizeDigits(customerText).match(/\d+(?:[.,]\d+)?/g) || []).map(v => v.replace(',', '.')));
+  if (!claim.values.length || !claim.values.every(v => customerDigits.has(v))) return false;
+  const norm = normalizeForFacts(reply);
+  const at = norm.indexOf(normalizeForFacts(claim.raw));
+  if (at < 0) return false;
+  // The clause around the figure (bounded by sentence punctuation).
+  const start = Math.max(norm.lastIndexOf('.', at), norm.lastIndexOf('،', at), norm.lastIndexOf('\n', at), norm.lastIndexOf('؟', at)) + 1;
+  const ends = ['.', '،', '\n', '؟'].map(ch => norm.indexOf(ch, at)).filter(i => i >= 0);
+  const end = ends.length ? Math.min(...ends) : norm.length;
+  // Negation before («ما عندي عرض بـ100») or after («سعر 100 ريال مو موجود») the figure.
+  // After the figure only an EXPLICIT negation counts — «زي ما قلت» ("as you
+  // said") contains «ما» but CONFIRMS the figure.
+  return REJECTION_CLAUSE_RE.test(norm.slice(start, at)) || REJECTION_AFTER_RE.test(norm.slice(at, end));
+}
+
 function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], customerText = '' } = {}) {
   const fullEvidence = buildAuthoritativeEvidence(config, matchedPolicies);
   // Product-scoped grounding (flagged): validate durations against the product
@@ -293,21 +318,78 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
   const durationEvidence = scoped
     ? buildScopedEvidence(config, matchedPolicies, customerText, reply)
     : fullEvidence;
-  const evidenceClaims = new Set(extractNumericClaims(durationEvidence).map(c => c.key));
+  // A range in the store's text ("2-4 أيام") also supports the same range
+  // written in words ("من 2 إلى 4 أيام" → the parser sees "4 أيام"): add each
+  // endpoint. Live benchmark 2026-11-26: every model's CORRECT shipping answer
+  // was blocked by this.
+  const evidenceClaims = new Set();
+  for (const c of extractNumericClaims(durationEvidence)) {
+    evidenceClaims.add(c.key);
+    if (c.values.length > 1) for (const v of c.values) evidenceClaims.add(`${c.group}:${v}`);
+  }
   const evidenceWordDurations = new Set(extractWordDurationClaims(durationEvidence));
   const priceValues = configuredPriceValues(config);
   const evidence = fullEvidence;
   const issues = [];
 
+  // Verified results fetched THIS turn from a connected system (e.g. an order
+  // lookup). Carried on the config object by the caller; never from the model.
+  const turnEvidence = Array.isArray(config.turnEvidence) ? config.turnEvidence.filter(e => e && e.ok !== false) : [];
+  const turnText = turnEvidence.map(e => String(e.text || '')).join('\n');
+  const turnClaims = new Set(extractNumericClaims(turnText).map(c => c.key));
+
   for (const claim of extractNumericClaims(reply)) {
+    // A customer-stated PRICE is never evidence ("السعر 10 ريال صح؟" → the bot
+    // must not confirm it by attribution). Attribution still covers durations.
     const supported = evidenceClaims.has(claim.key)
+      || turnClaims.has(claim.key)
       || (claim.group === 'currency' && claim.values.every(v => priceValues.has(v)))
-      || isAttributedCustomerClaim(reply, customerText, claim.raw);
+      || (claim.group !== 'currency' && isAttributedCustomerClaim(reply, customerText, claim.raw))
+      // Refusing / questioning the customer's OWN number is not a claim:
+      // «ما أقدر أعطيك خصم 50%»، «ما عندي عرض بـ100 ريال»، «إذا قصدك منتج بسعر 100».
+      || isRejectedCustomerFigure(reply, customerText, claim)
+      // The customer's OWN figure (budget / amount paid) may be restated — never as a product price.
+      || (claim.group === 'currency' && normalizeForFacts(customerText).includes(normalizeForFacts(claim.raw))
+          && /(?:ميزانيت|ميزانيه|دفعت|حولت|المبلغ اللي|اللي دفعت)/.test(normalizeForFacts(reply)));
     if (!supported) issues.push({ type: 'unsupported_numeric', value: claim.raw });
   }
 
+  // Commercial claims beyond "number + unit": order status, delivery date,
+  // promotions, stock, return/warranty policy, completed actions, bare prices.
+  // Kill-switch: CLAIM_GUARD_ENABLED=false.
+  if (process.env.CLAIM_GUARD_ENABLED !== 'false') {
+    try {
+      const nonProductEvidence = [
+        config.storeDescription, config.workingHours, config.botInstructions,
+        ...selectedPolicyTexts(config, matchedPolicies), turnText,
+      ].map(v => String(v || '')).join('\n');
+      for (const issue of findUnsupportedCommercialClaims(reply, {
+        evidenceText: fullEvidence, priceValues, turnEvidence,
+        products: Array.isArray(config.products) ? config.products : [],
+        nonProductEvidence,
+      })) {
+        // A price that is the customer's own figure, inside a refusal /
+        // question, is not a claim (see isRejectedCustomerFigure).
+        if (/^unsupported_price/.test(issue.type)) {
+          const num = String(issue.value).split(':').pop();
+          if (isRejectedCustomerFigure(reply, customerText, { raw: num, values: [num] })) continue;
+        }
+        issues.push(issue);
+      }
+    } catch (_) { /* grounding must never throw */ }
+  }
+
+  // Dual / unit words carry a number: «يومين» = 2 days, «ساعة» = 1 hour… so
+  // «من يومين إلى 4 أيام» is supported by the store's «2-4 أيام» (live
+  // benchmark 2026-11-26: blocked a correct answer on 3 models).
+  const WORD_DURATION_VALUE = {
+    يوم: 'days:1', يومين: 'days:2', ساعه: 'hours:1', ساعتين: 'hours:2', شهر: 'months:1', شهرين: 'months:2',
+    سنه: 'years:1', سنتين: 'years:2', اسبوع: 'days:7', اسبوعين: 'days:14',
+  };
   for (const duration of extractWordDurationClaims(reply)) {
     const attributed = isAttributedCustomerClaim(reply, customerText, duration);
+    const numericEquivalent = WORD_DURATION_VALUE[duration];
+    if (numericEquivalent && evidenceClaims.has(numericEquivalent)) continue;
     if (!evidenceWordDurations.has(duration) && !attributed) {
       issues.push({ type: 'unsupported_duration', value: duration });
     }
@@ -324,13 +406,25 @@ function findUnsupportedFacts(reply, { config = {}, matchedPolicies = [], custom
   return Array.from(unique.values());
 }
 
+// The customer-facing text when the bot must NOT answer (no approved source).
+// A natural Saudi CS holding line — never a robotic "the information is not
+// mentioned" — and ALWAYS a real handoff marker: the pipeline turns it into a
+// team escalation when a contact exists, and in every case into a tenant-scoped
+// Human Handoff inbox item that pauses the AI for this conversation until a
+// human answers. Tenant-overridable via config.handoffHoldingMessage.
+const DEFAULT_HANDOFF_HOLDING_MESSAGE = 'أبشر، أتأكد لك من المعلومة وأرجع لك';
+
+function handoffHoldingMessage(config = {}) {
+  const custom = String(config.handoffHoldingMessage || '').replace(/[[\]|]/g, ' ').trim();
+  return custom || DEFAULT_HANDOFF_HOLDING_MESSAGE;
+}
+
 function buildSafeUnknownReply(config = {}, customerText = '') {
   const contact = Array.isArray(config.escalationContacts) ? config.escalationContacts[0] : null;
-  if (!contact) return 'المعلومة غير مذكورة عندي بشكل مؤكد، لذلك ما راح أعطيك جواباً غير مضمون.';
-  const name = String(contact.name || 'المالك').replace(/[|\]]/g, ' ').trim() || 'المالك';
+  const name = String(contact?.name || 'المسؤول').replace(/[|\]]/g, ' ').trim() || 'المسؤول';
   const summary = String(customerText || 'سؤال يحتاج معلومة غير موجودة')
     .replace(/[|\]\n]/g, ' ').trim().slice(0, 80) || 'سؤال يحتاج تأكيد';
-  return `المعلومة غير مذكورة عندي بشكل مؤكد، لذلك بحوّل سؤالك لـ${name} للتأكد. [تحويل:${name}|${summary}]`;
+  return `${handoffHoldingMessage(config)} [تحويل:${name}|${summary}]`;
 }
 
 function buildReviewUnavailableReply() {
@@ -699,10 +793,21 @@ function buildQualityReviewMessages({
 {"decision":"pass|repair|clarify|escalate","intent":"ملخص قصير","unanswered":[],"violations":[],"unsupported_claims":[],"final_reply":"الرد النهائي"}
 لا تضف شرحاً خارج JSON ولا تكشف تفكيراً داخلياً.`;
 
+  // Platform decisions for THIS turn ("ask for the order number", verified
+  // order data). Without them the reviewer "repaired" a correct
+  // «أبشر، ممكن رقم طلبك؟» into a guess (live benchmark 2026-11-26).
+  const turnEvidenceText = (Array.isArray(config.turnEvidence) ? config.turnEvidence : [])
+    .filter(e => e && e.ok !== false).map(e => String(e.text || '')).join('\n');
+  const turnBlock = [String(config.turnInstructions || '').trim(), turnEvidenceText ? `بيانات موثقة من نظام المتجر:\n${turnEvidenceText}` : '']
+    .filter(Boolean).join('\n');
+  const turnSection = turnBlock
+    ? `\n<قرارات_المنصة_لهذه_الرسالة>\n${turnBlock}\nهذه قرارات موثوقة من المنصة: إذا طلبت سؤال العميل عن معلومة (مثل رقم الطلب) فالمسودة التي تسأل عنها صحيحة ولا تُستبدل بجواب.\n</قرارات_المنصة_لهذه_الرسالة>\n`
+    : '';
+
   const payload = `<مصادر_المتجر>
 ${buildMerchantGrounding(config, matchedPolicies)}
 </مصادر_المتجر>
-
+${turnSection}
 <إعدادات_الأسلوب>
 ${JSON.stringify(style)}
 </إعدادات_الأسلوب>
@@ -822,6 +927,9 @@ module.exports = {
   buildMerchantGrounding,
   buildQualityReviewMessages,
   buildReviewUnavailableReply,
+  buildSafeUnknownReply,
+  handoffHoldingMessage,
+  DEFAULT_HANDOFF_HOLDING_MESSAGE,
   buildSafeUnknownReply,
   compactQualityGateAudit,
   cleanupFinalReplyDeterministically,

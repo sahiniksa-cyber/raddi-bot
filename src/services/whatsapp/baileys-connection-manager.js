@@ -13,8 +13,41 @@ const {
   generateMessageIDV2,
   jidNormalizedUser,
   makeWASocket,
+  normalizeMessageContent,
   proto,
 } = require('@whiskeysockets/baileys');
+
+// Disappearing-chat / view-once / document-with-caption / edited messages wrap
+// the real content one level deeper. Without unwrapping, their text and media
+// came out EMPTY and the customer's message was silently ignored (2026-11-26
+// audit). Baileys' own normalizer, with a local fallback.
+function unwrapMessage(message = {}) {
+  try {
+    if (typeof normalizeMessageContent === 'function') return normalizeMessageContent(message) || {};
+  } catch (_) { /* fall through */ }
+  let content = message || {};
+  for (let i = 0; i < 5; i++) {
+    const inner = content.ephemeralMessage || content.viewOnceMessage || content.viewOnceMessageV2
+      || content.viewOnceMessageV2Extension || content.documentWithCaptionMessage || content.editedMessage;
+    if (!inner?.message) break;
+    content = inner.message;
+  }
+  return content || {};
+}
+
+// Text of the message being replied to (quote-reply), so the AI understands
+// WHICH earlier message the customer is answering.
+function quotedTextFromBaileysMessage(message = {}) {
+  for (const part of Object.values(unwrapMessage(message) || {})) {
+    const quoted = part?.contextInfo?.quotedMessage;
+    if (quoted) {
+      // eslint-disable-next-line no-use-before-define
+      const text = textFromBaileysMessage(quoted);
+      if (text) return text.slice(0, 500);
+    }
+  }
+  return null;
+}
 
 const db = require('../../db/client');
 const { RETRY, TIMERS } = require('../../../lib/constants');
@@ -84,7 +117,8 @@ function qrFingerprint(raw) {
   return crypto.createHash('sha256').update(String(raw)).digest('hex').slice(0, 10);
 }
 
-function textFromBaileysMessage(message = {}) {
+function textFromBaileysMessage(rawMessage = {}) {
+  const message = unwrapMessage(rawMessage);
   return String(
     message.conversation ||
     message.extendedTextMessage?.text ||
@@ -92,6 +126,7 @@ function textFromBaileysMessage(message = {}) {
     message.videoMessage?.caption ||
     message.buttonsResponseMessage?.selectedDisplayText ||
     message.listResponseMessage?.title ||
+    message.documentMessage?.caption ||
     '',
   ).trim();
 }
@@ -100,7 +135,8 @@ function textFromBaileysMessage(message = {}) {
 // only needs to tune one knob to allow larger inbound media end-to-end.
 const MEDIA_DOWNLOAD_MAX_BYTES = parseInt(process.env.MEDIA_ANALYSIS_MAX_BYTES || `${8 * 1024 * 1024}`, 10);
 
-function detectMediaPart(message = {}) {
+function detectMediaPart(rawMessage = {}) {
+  const message = unwrapMessage(rawMessage);
   if (message.imageMessage) return { kind: 'image', part: message.imageMessage, type: 'image' };
   if (message.videoMessage) return { kind: 'video', part: message.videoMessage, type: 'video' };
   if (message.audioMessage) return { kind: message.audioMessage.ptt ? 'ptt' : 'audio', part: message.audioMessage, type: 'audio' };
@@ -161,7 +197,7 @@ function extractPhoneNumber(key) {
 // media parts). Used by the escalation bridge to map a team member's
 // quote-reply back to the customer it answers.
 function quotedStanzaIdFromBaileysMessage(message = {}) {
-  for (const part of Object.values(message || {})) {
+  for (const part of Object.values(unwrapMessage(message) || {})) {
     const stanzaId = part?.contextInfo?.stanzaId;
     if (stanzaId) return String(stanzaId);
   }
@@ -183,6 +219,7 @@ function toWhatsappWebMessage(msg) {
     type: Object.keys(msg.message || {})[0] || 'unknown',
     hasMedia: !!detectMediaPart(msg.message || {}),
     quotedStanzaId: quotedStanzaIdFromBaileysMessage(msg.message || {}),
+    quotedText: quotedTextFromBaileysMessage(msg.message || {}),
     deviceType: 'baileys',
   };
 }
@@ -1027,20 +1064,31 @@ class BaileysConnectionManager extends EventEmitter {
     // exactly what triggers the 30-minute owner-pause (escalated_until). The old
     // code dropped the whole batch, so owner-pause NEVER fired for phone replies
     // (only for dashboard sends, which write the pause directly).
-    const ownerSyncOnly = Boolean(event.type && event.type !== 'notify');
-    if (ownerSyncOnly) {
-      this.log('info', 'message', `Baileys ${event.type} batch — honoring fromMe (owner) messages only`);
+    //
+    // OFFLINE DELIVERY (2026-11-26 audit): Baileys rc13 also emits 'append' for
+    // messages WhatsApp queued while this device was OFFLINE
+    // (messages-recv.js: `node.attrs.offline ? 'append' : 'notify'`) — i.e.
+    // every customer message sent during a deploy / reconnect / 440 backoff.
+    // History sync itself arrives on `messaging-history.set`, not here. The old
+    // "fromMe only" rule therefore silently LOST those live customer messages.
+    // They are now accepted under the SAME single staleness rule as 'notify'
+    // (sliding original-timestamp cutoff below) plus the startup-bulk guard and
+    // provider_message_id dedup — so old backlog is still never re-answered.
+    // Kill-switch: WA_ACCEPT_OFFLINE_APPEND=false restores fromMe-only.
+    const syncBatch = Boolean(event.type && event.type !== 'notify');
+    const ownerSyncOnly = syncBatch && process.env.WA_ACCEPT_OFFLINE_APPEND === 'false';
+    if (syncBatch) {
+      this.log('info', 'message', `Baileys ${event.type} batch — ${ownerSyncOnly ? 'honoring fromMe (owner) messages only' : 'accepting fresh offline-delivered messages'}`);
     }
 
     const candidates = [];
     const distinctSenders = new Set();
     for (const message of event.messages) {
       const msg = toWhatsappWebMessage(message);
-      msg.syncBatch = ownerSyncOnly;
-      // In a sync/backlog batch, only the owner's own (fromMe) replies are
-      // honored; synced customer/history messages are ignored to avoid
-      // re-answering old conversations.
+      msg.syncBatch = syncBatch;
       if (ownerSyncOnly && !msg.fromMe) continue;
+      // Channels/newsletters are never customer conversations.
+      if (String(message?.key?.remoteJid || '').endsWith('@newsletter')) continue;
       // LAYER 1 of the staleness guard: SLIDING cutoff relative to NOW (not a
       // frozen-at-startup field). Any message whose ORIGINAL WhatsApp send-time
       // is older than the policy (default 30 min) is dropped the instant it
@@ -1054,7 +1102,10 @@ class BaileysConnectionManager extends EventEmitter {
       if (msg.from) distinctSenders.add(msg.from);
     }
 
-    if (this.shouldDropStartupBulkBatch(candidates, distinctSenders)) {
+    // An explicit OFFLINE-delivery batch ('append', already filtered by the
+    // sliding staleness cutoff) is exactly the "customers wrote during the
+    // deploy" case — dropping it as a bulk backfill would lose those messages.
+    if (!(syncBatch && !ownerSyncOnly) && this.shouldDropStartupBulkBatch(candidates, distinctSenders)) {
       this.log('warn', 'message', `dropped startup bulk batch: ${candidates.length} messages from ${distinctSenders.size} senders within ${Math.round((Date.now() - this.startupTime) / 1000)}s of boot`);
       return;
     }

@@ -26,9 +26,11 @@ test('enforceEscalationTag forces a tag on a deflection cop-out when a contact e
   const out = enforceEscalationTag('بأراجع الموضوع وأكلمك', CONTACTS, 'كم سعر الاشتراك السنوي؟');
   assert.match(out, /\[تحويل:[^\]]*\]\s*$/, `expected an escalation tag, got: ${out}`);
 });
-test('no escalation contact configured → reply returned unchanged (cannot escalate)', () => {
+// Human Handoff (2026-11-26): no WhatsApp contact → the dashboard inbox is the
+// real destination, so a cop-out is still turned into a real handoff marker.
+test('no escalation contact configured → cop-out still becomes a real (inbox) handoff', () => {
   const out = enforceEscalationTag('بأراجع الموضوع وأكلمك', { escalationContacts: [] }, 'كم السعر؟');
-  assert.equal(out, 'بأراجع الموضوع وأكلمك');
+  assert.match(out, /^بأراجع الموضوع وأكلمك \[تحويل:المسؤول\|/);
 });
 test('cop-out that asks the customer for info is NOT auto-escalated (contradiction guard kept)', () => {
   const reply = 'عشان أراجع لك وأرجع لك، ممكن رقم الطلب؟';
