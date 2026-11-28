@@ -25,10 +25,24 @@ const { reconcileSupportReply, buildNeutralAck } = require('../services/ai/suppo
 // FAIL-CLOSED: if reconcile throws, we must NOT ship the (possibly adversarially
 // rewritten) draft — we fall back to a neutral acknowledgement that claims neither
 // a solution nor a handoff. Correctness over availability at the boundary.
+// HARD invariant (production incident 2026-11-28): an internal transfer marker
+// «[تحويل:…]» can NEVER reach a customer. Escalation is decided in the AI
+// worker; anything that (re)adds a marker after that point — e.g. the pre-send
+// reviewer's rewrite + validator — must not leak it. Also drops a dangling
+// opening marker cut by a length limit.
+function stripInternalMarkers(text) {
+  return String(text || '')
+    .replace(/\[\s*تحويل\s*:[^\]]*\]?/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+}
+
 function applyPreSendContract(finalReply, { config, escalationEnqueued, customerText }) {
   // NOTE: no kill-switch short-circuit here — reconcileSupportReply respects the
   // SUPPORT_CONTRACT_ENABLED kill-switch for the contract logic, but its internal
   // destination-leak guard is a HARD privacy invariant that always runs.
+  finalReply = stripInternalMarkers(finalReply) || buildNeutralAck();
   try {
     const contract = reconcileSupportReply({
       reply: finalReply,

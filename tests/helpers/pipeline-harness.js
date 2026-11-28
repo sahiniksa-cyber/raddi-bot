@@ -25,6 +25,8 @@ const path = require('path');
 const { createRealDb, seedTenant, seedConversation } = require('./pg-real');
 
 const ROOT = path.resolve(__dirname, '..', '..');
+// Scenarios script ONE model for drafting and reviewing unless they opt in.
+if (process.env.AI_REVIEW_MODEL === undefined) process.env.AI_REVIEW_MODEL = 'same';
 function stub(rel, exports) {
   const resolved = require.resolve(path.join(ROOT, rel));
   require.cache[resolved] = { id: resolved, filename: resolved, loaded: true, exports };

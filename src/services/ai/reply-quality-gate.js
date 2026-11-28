@@ -177,11 +177,45 @@ function buildScopedEvidence(config = {}, matchedPolicies = [], customerText = '
   return join(inContext.length ? inContext : products);
 }
 
+// Every ready reply WITH its trigger topic. Unlabelled, a greeting canned reply
+// («وعليكم السلام يـ هلا ومرحبا») read as "the approved reply" and the reviewer
+// (gpt-5.4-mini, production 2026-11-28) replaced EVERY answer with it.
+function labelledPolicyTexts(config = {}, matchedPolicies = []) {
+  const out = [];
+  const seen = new Set();
+  const add = (keyword, reply) => {
+    const text = String(reply || '').trim();
+    if (!text || seen.has(text)) return;
+    seen.add(text);
+    const k = String(keyword || '').trim();
+    out.push(k ? `(يُستخدم فقط عندما تكون رسالة العميل عن: «${k}») ${text}` : text);
+  };
+  for (const policy of matchedPolicies || []) add(policy?.keyword, policy?.reply);
+  for (const [keyword, reply] of Object.entries(config.autoReplyKeywords || {})) add(keyword, reply);
+  return out.slice(0, 30);
+}
+
+function isMisappliedCannedReply(finalReply, draft, customerText, config = {}) {
+  const fin = normalizeForFacts(finalReply);
+  if (!fin || fin === normalizeForFacts(draft)) return false;
+  const customer = normalizeForFacts(customerText);
+  for (const [keyword, reply] of Object.entries(config.autoReplyKeywords || {})) {
+    const r = normalizeForFacts(reply);
+    const k = normalizeForFacts(keyword);
+    if (!r || !k) continue;
+    // The final reply IS (or is built around) this canned text, but the
+    // customer did not write its trigger.
+    const usesCanned = fin === r || (r.length >= 12 && fin.includes(r));
+    if (usesCanned && !customer.includes(k)) return true;
+  }
+  return false;
+}
+
 function buildMerchantGrounding(config = {}, matchedPolicies = []) {
   const products = Array.isArray(config.products) && config.products.length
     ? config.products.map((p, i) => `${i + 1}. ${serializeProduct(p) || 'منتج بلا تفاصيل'}`).join('\n')
     : 'لا توجد منتجات مضافة.';
-  const policies = selectedPolicyTexts(config, matchedPolicies);
+  const policies = labelledPolicyTexts(config, matchedPolicies);
   return [
     `اسم المتجر: ${String(config.storeName || 'المتجر')}`,
     `وصف المتجر: ${String(config.storeDescription || 'غير مذكور')}`,
@@ -675,6 +709,11 @@ async function reviewFinalReplyBeforeSend({
     await onUsage(response.usage.prompt_tokens || 0, response.usage.completion_tokens || 0);
   }
   const parsed = parseFinalPreSendReview(response.choices?.[0]?.message?.content || '');
+  if (parsed.decision === 'repair' && isMisappliedCannedReply(parsed.finalReply, draft, customerText, config)) {
+    logger?.warn?.('pre-send-review', 'reviewer tried to replace the answer with an unrelated canned reply — kept the draft');
+    parsed.finalReply = String(draft || '').trim();
+    parsed.decision = 'pass';
+  }
   if (parsed.decision === 'suppress') {
     const hasPreviousAssistantReply = history.some(message =>
       message?.role === 'assistant' && String(message?.content || '').trim().length > 1);
@@ -789,6 +828,8 @@ function buildQualityReviewMessages({
 
 إذا كان القصد غامضاً فعلاً، اطرح سؤالاً توضيحياً واحداً. إذا كانت المعلومة غير موجودة، لا تخمّن؛ اذكر أنها غير مذكورة أو صعّد حسب الجهات المضبوطة.
 
+الردود الجاهزة مرتبطة بموضوعها المكتوب بين القوسين فقط: لا تستبدل المسودة برد جاهز إلا إذا كانت رسالة العميل الحالية عن نفس الموضوع. مخالفة أسلوب بسيطة (إيموجي، صياغة) تُصلح داخل نفس الرد بنفس معناه، ولا تُستبدل المسودة بنص آخر.
+
 أعد JSON فقط بالشكل:
 {"decision":"pass|repair|clarify|escalate","intent":"ملخص قصير","unanswered":[],"violations":[],"unsupported_claims":[],"final_reply":"الرد النهائي"}
 لا تضف شرحاً خارج JSON ولا تكشف تفكيراً داخلياً.`;
@@ -866,6 +907,15 @@ async function reviewReplyQuality({
     await onUsage(response.usage.prompt_tokens || 0, response.usage.completion_tokens || 0);
   }
   const parsed = parseQualityReview(response.choices?.[0]?.message?.content || '');
+  // Deterministic guard: the reviewer may not swap the answer for a canned
+  // reply whose trigger topic is NOT in this customer message (it did exactly
+  // that on every message in production 2026-11-28). Keep the draft; the
+  // deterministic sanitizers still run on it.
+  if (parsed.decision !== 'pass' && isMisappliedCannedReply(parsed.finalReply, draft, customerText, config)) {
+    logger?.warn?.('quality-gate', 'reviewer tried to replace the answer with an unrelated canned reply — kept the draft');
+    parsed.finalReply = String(draft || '').trim();
+    parsed.decision = 'pass';
+  }
   const grounded = applyGroundingFallback({
     reply: parsed.finalReply,
     config,

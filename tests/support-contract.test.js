@@ -394,3 +394,18 @@ test('reconcileSupportReply: a grounded answer containing «محول»/refund wo
     assert.equal(r.reply, t);
   }
 });
+
+// Production incident 2026-11-28: «رسلتها للإدارة» was not recognised (suffix
+// form) and a raw «[تحويل:…]» marker reached the customer.
+test('suffixed first-person claims are detected (رسلتها / رفعته / بلغتهم)', () => {
+  for (const t of ['رسلتها للإدارة وأنتظر ردهم', 'رفعته للدعم', 'بلغتهم الإدارة']) assert.equal(detectActionClaim(t).claimed, true, t);
+});
+
+test('pre-send boundary: an internal [تحويل:] marker never reaches the customer', () => {
+  const { applyPreSendContract } = require('../src/workers/outgoing-whatsapp-worker');
+  const out = applyPreSendContract('إذا ظهر لك طلب دفع صوّر الرسالة\nرسلتها للإدارة وأنتظر ردهم [تحويل:محمد|عندي مشكلة', { config: {}, escalationEnqueued: false, customerText: 'عندي مشكلة' });
+  assert.doesNotMatch(out, /تحويل|\[/);
+  assert.doesNotMatch(out, /رسلتها للإدارة/);
+  const marked = applyPreSendContract('تم رفع طلبك للفريق المختص [تحويل:الدعم|x]', { config: {}, escalationEnqueued: true, customerText: 'x' });
+  assert.doesNotMatch(marked, /\[تحويل/);
+});

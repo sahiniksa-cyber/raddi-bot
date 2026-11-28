@@ -28,3 +28,16 @@ test('backup model defaults to gpt-4o, tenant/env override, "none" disables', ()
   withEnv({ AI_FALLBACK_MODEL: 'none' }, () => assert.equal(fallbackModelFor({}), ''));
   assert.equal(fallbackModelFor({ fallbackModel: 'x' }), 'x');
 });
+
+test('reviewer model is separate (default gpt-4o) and "same" reuses the drafting model', () => {
+  const AIClient = require('../lib/ai-client');
+  const silent = { info() {}, warn() {}, error() {} };
+  const mk = () => {
+    const ai = new AIClient({ model: 'gpt-4o', openaiApiKey: 'x'.repeat(30) }, silent, {});
+    ai._buildRawClient = function () { return { model: this._modelOverride || 'draft-model', openai: { chat: { completions: { create: async () => ({}) } } } }; };
+    return ai;
+  };
+  withEnv({ AI_REVIEW_MODEL: undefined }, () => assert.equal(mk().reviewerClient().model, 'gpt-4o'));
+  withEnv({ AI_REVIEW_MODEL: 'same' }, () => assert.equal(mk().reviewerClient().model, 'draft-model'));
+  withEnv({ AI_REVIEW_MODEL: 'gpt-6.2-sol' }, () => assert.equal(mk().reviewerClient().model, 'gpt-6.2-sol'));
+});
