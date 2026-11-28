@@ -377,3 +377,21 @@ test('AIClient does not leak an unsupported non-numeric feature when the reviewe
   assert.match(reply, /تعذّر|غير مضمون/);
   assert.equal(ai.lastDebug.qualityGate.hardFallback, true);
 });
+
+// Production incident 2026-11-28: the reviewer replaced every answer with the
+// store's greeting canned reply.
+test('reviewer may not swap the answer for a canned reply whose topic the customer did not raise', async () => {
+  const openai = { chat: { completions: { create: async () => ({
+    choices: [{ message: { content: JSON.stringify({ decision: 'repair', intent: 'x', unanswered: [], violations: ['style'], final_reply: 'وعليكم السلام يـ هلا ومرحبا' }) } }], usage: {},
+  }) } } };
+  const config = { autoReplyKeywords: { 'السلام عليكم': 'وعليكم السلام يـ هلا ومرحبا' } };
+  const r = await reviewReplyQuality({ openai, model: 'm', draft: 'مساء النور', customerText: 'مساء الخير', history: [], config, matchedPolicies: [], logger: silentLogger });
+  assert.equal(r.reply, 'مساء النور');
+  const r2 = await reviewReplyQuality({ openai, model: 'm', draft: 'هلا', customerText: 'السلام عليكم', history: [], config, matchedPolicies: [], logger: silentLogger });
+  assert.equal(r2.reply, 'وعليكم السلام يـ هلا ومرحبا', 'the canned reply is fine when its topic IS the message');
+});
+
+test('reviewer grounding labels each ready reply with its trigger topic', () => {
+  const m = buildQualityReviewMessages({ draft: 'x', customerText: 'y', config: { autoReplyKeywords: { 'السلام عليكم': 'وعليكم السلام' } } });
+  assert.match(m[1].content, /عندما تكون رسالة العميل عن: «السلام عليكم»/);
+});

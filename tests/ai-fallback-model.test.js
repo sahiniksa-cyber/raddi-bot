@@ -11,6 +11,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const AIClient = require('../lib/ai-client');
 
+// These tests script one model for drafting AND reviewing.
+process.env.AI_REVIEW_MODEL = 'same';
+
 const silent = { info() {}, warn() {}, error() {} };
 
 function makeClient(config, behaviour) {
