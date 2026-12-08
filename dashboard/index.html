@@ -2001,7 +2001,7 @@ body.nav-collapsed .sidebar-help{justify-content:center;padding:10px}
           <label class="campaign-source-option" onclick="campaignSelectSource('contacts')"><input type="radio" name="campaignSource" value="contacts" checked><div><b>استهداف بالأرقام</b><div class="hint">أدخل أرقام هذه الحملة فقط، رقمًا واحدًا في كل سطر.</div><span class="campaign-source-open">اضغط لفتح الأرقام</span></div></label>
           <label class="campaign-source-option" onclick="campaignSelectSource('keywords')"><input type="radio" name="campaignSource" value="keywords"><div><b>اختيار بكلمات البحث</b><div class="hint">يبحث في رسائل العملاء ويعرض العدد الحقيقي قبل الإرسال.</div><span class="campaign-source-open">اضغط لفتح كلمات البحث</span></div></label>
           <label class="campaign-source-option" onclick="campaignSelectSource('conversations')"><input type="radio" name="campaignSource" value="conversations"><div><b>من تواصل خلال فترة</b><div class="hint">حدد بداية ونهاية الفترة حسب تاريخ آخر رسالة للعميل.</div><span class="campaign-source-open">اضغط لتحديد الفترة</span></div></label>
-          <label class="campaign-source-option" onclick="campaignSelectSource('all')"><input type="radio" name="campaignSource" value="all"><div><b>كل العملاء</b><div class="hint">يشمل جميع العملاء المسجلين في المحادثات وقاعدة العملاء، بدون تكرار.</div><span class="campaign-source-open">اضغط لاختيار الجميع</span></div></label>
+          <label class="campaign-source-option" onclick="campaignSelectSource('all')"><input type="radio" name="campaignSource" value="all"><div><b>كل العملاء</b><div class="hint">كل من راسل المتجر على واتساب، ومعهم العملاء القدامى من سجل واتساب، بدون تكرار.</div><span class="campaign-source-open">اضغط لاختيار الجميع</span></div></label>
           <label id="campaignSavedAudienceOption" class="campaign-source-option campaign-source-saved" hidden><input type="radio" name="campaignSource" value="saved_campaign"><div><b>جمهور حملة محفوظة</b><div class="hint">الأرقام محفوظة داخل الحملة السابقة ولا يحتاج هذا الخيار إلى بحث الرسائل مرة أخرى.</div></div></label>
         </div>
         <div class="campaign-source-panels">
@@ -2014,14 +2014,14 @@ body.nav-collapsed .sidebar-help{justify-content:center;padding:10px}
           </div>
 
           <div id="campaignKeywordOptions" class="campaign-source-panel" data-campaign-source-panel="keywords" hidden>
-            <div class="campaign-history-import">
-              <div class="campaign-history-head"><div><b>استيراد محادثات واتساب للبحث</b><p>يفتح جهازاً مؤقتاً مستقلاً للقراءة فقط، ثم يحول ما يرسله واتساب إلى فهرس بحث مضغوط يمكن استخدامه في حملات متعددة دون إعادة الاستيراد. يبقى البوت الأساسي متصلاً ولا يطلق الاستيراد أي رسالة أو حملة.</p></div><span id="campaignHistoryBadge" class="campaign-history-badge">لم يبدأ</span></div>
+            <div id="campaignKeywordHistorySlot"><div id="campaignHistoryImport" class="campaign-history-import">
+              <div class="campaign-history-head"><div><b>استيراد العملاء القدامى من واتساب</b><p>يقرأ سجل محادثات واتساب المرتبط عبر جهاز مؤقت للقراءة فقط، فيضيف كل من راسل المتجر قديماً إلى «كل العملاء» ويحوّل رسائلهم إلى فهرس بحث مضغوط لكلمات البحث، دون الحاجة لإعادة الاستيراد في كل حملة. يبقى البوت الأساسي متصلاً ولا يطلق الاستيراد أي رسالة أو حملة.</p></div><span id="campaignHistoryBadge" class="campaign-history-badge">لم يبدأ</span></div>
               <div class="campaign-history-stats"><div class="campaign-history-stat"><strong id="campaignHistoryChats">0</strong><span>محادثة</span></div><div class="campaign-history-stat"><strong id="campaignHistoryNumbers">0</strong><span>رقم عميل</span></div><div class="campaign-history-stat"><strong id="campaignHistoryMessages">0</strong><span>رسالة واردة قابلة للبحث</span></div></div>
               <div id="campaignHistoryQr" class="campaign-history-qr"><b>امسح رمز QR المؤقت من واتساب</b><div class="hint">واتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز. هذا الجهاز للاستيراد فقط ويُحذف تلقائيًا بعد الانتهاء.</div><img id="campaignHistoryQrImage" alt="رمز QR المؤقت لاستيراد محادثات واتساب"></div>
               <div id="campaignHistoryProgress" class="campaign-history-progress" hidden></div>
-              <div class="campaign-history-actions"><button id="campaignHistoryStart" type="button" class="campaign-btn secondary" onclick="campaignStartHistoryImport()">بدء الاستيراد الآمن</button><button id="campaignHistoryFinish" type="button" class="campaign-btn secondary" onclick="campaignFinishHistoryImport()" disabled>إنهاء الاستيراد وإيقاف الاتصال</button></div>
-              <div id="campaignHistoryNote" class="campaign-history-note">الاستيراد منفصل تماماً عن صندوق الرسائل الحي. بعد إنهائه يبقى فهرس الكلمات المضغوط متاحاً للحملات القادمة، بينما تُحذف صفوف رسائل واتساب الخام لتوفير المساحة.</div>
-            </div>
+              <div class="campaign-history-actions"><button id="campaignHistoryStart" type="button" class="campaign-btn secondary" onclick="campaignStartHistoryImport()">استيراد العملاء القدامى من واتساب</button><button id="campaignHistoryFinish" type="button" class="campaign-btn secondary" onclick="campaignFinishHistoryImport()" disabled>إنهاء الاستيراد وإيقاف الاتصال</button></div>
+              <div id="campaignHistoryNote" class="campaign-history-note">الاستيراد منفصل تماماً عن صندوق الرسائل الحي. بعد إنهائه تبقى قائمة العملاء القدامى وفهرس الكلمات المضغوط متاحين للحملات القادمة، بينما تُحذف صفوف رسائل واتساب الخام لتوفير المساحة.</div>
+            </div></div>
             <label>كلمات البحث</label>
             <div class="campaign-keyword-entry"><input id="campaignKeywordInput" maxlength="120" placeholder="اكتب كلمة مثل اسم المنتج"><button type="button" class="campaign-btn secondary" onclick="campaignAddKeywordFromInput()">إضافة الكلمة</button></div>
             <div class="hint" style="margin-top:6px">بعد كل كلمة اضغط Enter. يُحسب كل عميل مرة واحدة حتى لو كتب الكلمة أكثر من مرة.</div>
@@ -2036,9 +2036,14 @@ body.nav-collapsed .sidebar-help{justify-content:center;padding:10px}
             <div class="campaign-date-help">مثال: من 2026-07-01 إلى 2026-07-16 يعني كل عميل كانت آخر رسالته خلال هذه الأيام، ويجب أن تكون البداية قبل النهاية.</div>
           </div>
 
-          <div class="campaign-source-panel" data-campaign-source-panel="all" hidden>
-            <b>تم اختيار كل العملاء</b>
-            <div class="hint" style="margin-top:6px">سيظهر العدد الفعلي قبل الاعتماد، ولن يتكرر العميل إذا كان موجوداً في أكثر من مصدر.</div>
+          <div id="campaignAllOptions" class="campaign-source-panel" data-campaign-source-panel="all" hidden>
+            <b>كل من راسل المتجر على واتساب</b>
+            <div class="hint" style="margin-top:6px">يشمل من راسل بعد ربط البوت، والعملاء القدامى من سجل واتساب المرتبط، وأرقام قاعدة العملاء — كل عميل مرة واحدة فقط. لا يشمل رقم المتجر نفسه ولا قائمة «لا ترد على» ولا القروبات والقنوات.</div>
+            <div class="campaign-keyword-count"><span>عدد العملاء الذين ستصلهم الرسالة</span><strong id="campaignAllAudienceCount">—</strong></div>
+            <div id="campaignAllAudienceBreakdown" class="hint"></div>
+            <button type="button" class="campaign-btn secondary" style="margin-top:8px" onclick="campaignPreviewAll()">تحديث العدد</button>
+            <div id="campaignAllHistoryHint" class="campaign-date-help" hidden></div>
+            <div id="campaignAllHistorySlot" style="margin-top:12px"></div>
           </div>
           <div class="campaign-source-panel" data-campaign-source-panel="saved_campaign" hidden>
             <div class="campaign-target-box"><h4>الجمهور محفوظ كقائمة مستلمين</h4><p>يمكن مراجعة العدد واعتماد حملة جديدة دون الاحتفاظ برسائل واتساب المستوردة أو إعادة البحث فيها.</p></div>

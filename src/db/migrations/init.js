@@ -1139,6 +1139,24 @@ const statements = [
   `CREATE INDEX IF NOT EXISTS idx_whatsapp_history_search_user_date
     ON whatsapp_history_search_index (user_id, bucket_date DESC)`,
 
+  // Durable roster of every 1:1 WhatsApp chat seen in an imported history.
+  // Raw imported rows are purged (they are a temporary search source), but the
+  // merchant's "all customers" campaign audience must keep remembering who the
+  // old customers were — including chats with no searchable text (media only),
+  // which the compact keyword index cannot represent. Identity only: no message
+  // content is stored here.
+  `CREATE TABLE IF NOT EXISTS whatsapp_history_contacts (
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender TEXT NOT NULL,
+    normalized_phone TEXT,
+    customer_name TEXT NOT NULL DEFAULT '',
+    last_message_at TIMESTAMPTZ,
+    source_import_id UUID REFERENCES whatsapp_history_imports(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, sender)
+  )`,
+
   `CREATE INDEX IF NOT EXISTS idx_whatsapp_history_search_user_phone
     ON whatsapp_history_search_index (user_id, normalized_phone)`,
 

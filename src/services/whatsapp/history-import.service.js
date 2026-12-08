@@ -22,7 +22,43 @@ function historyImportMaxMs() {
   return boundedDuration(process.env.WA_HISTORY_IMPORT_MAX_MS, DEFAULT_HISTORY_IMPORT_MAX_MS, 60_000);
 }
 
+// Copies the identity (never the content) of every imported 1:1 chat into the
+// durable roster. Called by purgeTemporaryHistory BEFORE raw rows are deleted,
+// so every purge path (new import, finished import, approved campaign) keeps
+// the merchant's old customers available to the "all customers" audience.
+async function preserveHistoryContacts(database, userId) {
+  const result = await database.query(
+    `WITH saved AS (
+       INSERT INTO whatsapp_history_contacts (
+         user_id, sender, normalized_phone, customer_name, last_message_at, source_import_id
+       )
+       SELECT user_id, sender, NULLIF(normalized_phone, ''), COALESCE(customer_name, ''),
+              last_message_at, last_import_id
+       FROM whatsapp_history_conversations
+       WHERE user_id = $1
+         AND sender NOT LIKE '%@g.us'
+         AND sender NOT LIKE '%@broadcast'
+         AND sender NOT LIKE '%@newsletter'
+       ON CONFLICT (user_id, sender) DO UPDATE SET
+         normalized_phone = COALESCE(EXCLUDED.normalized_phone, whatsapp_history_contacts.normalized_phone),
+         customer_name = CASE WHEN EXCLUDED.customer_name <> '' THEN EXCLUDED.customer_name
+                              ELSE whatsapp_history_contacts.customer_name END,
+         last_message_at = CASE
+           WHEN whatsapp_history_contacts.last_message_at IS NULL THEN EXCLUDED.last_message_at
+           WHEN EXCLUDED.last_message_at IS NULL THEN whatsapp_history_contacts.last_message_at
+           ELSE GREATEST(whatsapp_history_contacts.last_message_at, EXCLUDED.last_message_at)
+         END,
+         source_import_id = COALESCE(EXCLUDED.source_import_id, whatsapp_history_contacts.source_import_id),
+         updated_at = NOW()
+       RETURNING 1
+     ) SELECT COUNT(*)::int AS count FROM saved`,
+    [userId],
+  );
+  return Number(result.rows[0]?.count || 0);
+}
+
 async function purgeTemporaryHistory(database, userId) {
+  await preserveHistoryContacts(database, userId);
   const messages = await database.query(
     `WITH deleted AS (
        DELETE FROM whatsapp_history_messages WHERE user_id = $1 RETURNING 1
@@ -528,7 +564,14 @@ class WhatsAppHistoryImportService {
           WHERE s.user_id = i.user_id) AS search_index_messages_total,
          (SELECT COALESCE(SUM(OCTET_LENGTH(s.search_document)), 0)::bigint
           FROM whatsapp_history_search_index s
-          WHERE s.user_id = i.user_id) AS search_index_bytes
+          WHERE s.user_id = i.user_id) AS search_index_bytes,
+         (SELECT COUNT(DISTINCT h.sender)::int FROM (
+            SELECT sender FROM whatsapp_history_contacts WHERE user_id = i.user_id
+            UNION SELECT sender FROM whatsapp_history_search_index WHERE user_id = i.user_id
+            UNION SELECT sender FROM whatsapp_history_conversations WHERE user_id = i.user_id
+          ) h
+          WHERE h.sender NOT LIKE '%@g.us' AND h.sender NOT LIKE '%@broadcast'
+            AND h.sender NOT LIKE '%@newsletter') AS old_customers_total
        FROM whatsapp_history_imports i
        WHERE i.user_id = $1 ORDER BY i.created_at DESC LIMIT 1`,
       [this.userId],
@@ -542,6 +585,7 @@ class WhatsAppHistoryImportService {
       numbers_total: 0,
       messages_total: 0,
       inbound_messages_total: 0,
+      old_customers_total: 0,
     };
     const startedAt = status.started_at ? new Date(status.started_at).getTime() : null;
     if (startedAt && Number.isFinite(startedAt) && ACTIVE_IMPORT_STATUSES.has(status.status)) {
@@ -570,6 +614,7 @@ module.exports = {
   isDirectChatJid,
   isMessageHistoryType,
   normalizePhone,
+  preserveHistoryContacts,
   purgeTemporaryHistory,
   rebuildCompactHistorySearchIndex,
   timestampToIso,
