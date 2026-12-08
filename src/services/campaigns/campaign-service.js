@@ -13,6 +13,7 @@ const {
   rebuildCompactHistorySearchIndex,
 } = require('../whatsapp/history-import.service');
 const { buildProductCatalog, normalizeProductText } = require('../products/product-knowledge');
+const { isCustomerBlocked, normalizeNumber } = require('../whatsapp/do-not-reply');
 const {
   classifyConversationDeterministic,
   mergeSignals,
@@ -244,7 +245,7 @@ function buildAudienceWhere(userId, rules = {}) {
   return { clauses, params };
 }
 
-async function resolveAudience(database, userId, rules = {}) {
+async function resolveAudience(database, userId, rules = {}, { stats = null } = {}) {
   const source = rules.source === 'smart' ? 'contacts' : (rules.source || 'contacts');
   const rows = [];
   if (source === 'saved_campaign') {
@@ -393,7 +394,7 @@ async function resolveAudience(database, userId, rules = {}) {
   }
   if (source === 'conversations' || source === 'all') {
     const params = [userId];
-    const clauses = [`user_id = $1`, `sender NOT LIKE '%@g.us'`, `sender NOT LIKE '%@broadcast'`];
+    const clauses = [`user_id = $1`, `sender NOT LIKE '%@g.us'`, `sender NOT LIKE '%@broadcast'`, `sender NOT LIKE '%@newsletter'`];
     if (source === 'conversations' && rules.dateFrom) {
       params.push(rules.dateFrom);
       clauses.push(`last_message_at >= $${params.length}::timestamptz`);
@@ -414,24 +415,46 @@ async function resolveAudience(database, userId, rules = {}) {
     );
     rows.push(...result.rows);
 
+    // Old customers from the QR-linked WhatsApp history. Three tenant-scoped
+    // stores hold them, depending on the import's lifecycle: the raw rows of an
+    // import that is not purged yet, the durable roster kept at every purge, and
+    // the compact keyword index (imports finished before the roster existed).
+    // Reading only the raw table silently dropped every old customer once an
+    // import completed, because completion purges the raw rows.
     const historyParams = [userId];
-    const historyClauses = [`user_id = $1`, `sender NOT LIKE '%@g.us'`, `sender NOT LIKE '%@broadcast'`];
+    const having = [];
     if (source === 'conversations' && rules.dateFrom) {
       historyParams.push(rules.dateFrom);
-      historyClauses.push(`last_message_at >= $${historyParams.length}::timestamptz`);
+      having.push(`MAX(h.last_message_at) >= $${historyParams.length}::timestamptz`);
     }
     if (source === 'conversations' && rules.dateTo) {
       historyParams.push(rules.dateTo);
-      historyClauses.push(`last_message_at < ($${historyParams.length}::date + INTERVAL '1 day')`);
+      having.push(`MAX(h.last_message_at) < ($${historyParams.length}::date + INTERVAL '1 day')`);
     }
     const historyResult = await database.query(
-      `SELECT NULL::uuid AS conversation_id, sender, normalized_phone,
-              customer_name, NULL::text AS product_key, NULL::text AS product_name,
+      `SELECT NULL::uuid AS conversation_id, h.sender,
+              MAX(NULLIF(h.normalized_phone, '')) AS normalized_phone,
+              COALESCE(MAX(NULLIF(h.customer_name, '')), '') AS customer_name,
+              NULL::text AS product_key, NULL::text AS product_name,
               NULL::text AS customer_state, NULL::numeric AS confidence,
               NULL::uuid AS evidence_message_id, ''::text AS evidence_text,
               'history_conversation'::text AS source
-       FROM whatsapp_history_conversations
-       WHERE ${historyClauses.join(' AND ')} ORDER BY last_message_at DESC NULLS LAST`,
+       FROM (
+         SELECT sender, normalized_phone, customer_name, last_message_at
+         FROM whatsapp_history_conversations WHERE user_id = $1
+         UNION ALL
+         SELECT sender, normalized_phone, customer_name, last_message_at
+         FROM whatsapp_history_contacts WHERE user_id = $1
+         UNION ALL
+         SELECT sender, normalized_phone, customer_name, last_message_at
+         FROM whatsapp_history_search_index WHERE user_id = $1
+       ) h
+       WHERE h.sender NOT LIKE '%@g.us'
+         AND h.sender NOT LIKE '%@broadcast'
+         AND h.sender NOT LIKE '%@newsletter'
+       GROUP BY h.sender
+       ${having.length ? `HAVING ${having.join(' AND ')}` : ''}
+       ORDER BY MAX(h.last_message_at) DESC NULLS LAST`,
       historyParams,
     );
     rows.push(...historyResult.rows);
@@ -464,29 +487,121 @@ async function resolveAudience(database, userId, rules = {}) {
     rows.push(...result.rows);
   }
 
-  const bySender = new Map();
-  for (const row of rows) {
-    const sender = String(row.sender || '').trim();
-    // Modern WhatsApp privacy-masked customers are represented by @lid JIDs.
-    // Baileys can deliver to these identifiers directly, so excluding them here
-    // silently removed most real customers from campaign previews and sends.
-    if (!sender || sender.includes('@g.us') || sender.includes('@broadcast')) continue;
-    const phone = String(row.normalized_phone || '').replace(/\D/g, '');
-    const key = phone ? `phone:${phone}` : `sender:${sender}`;
-    if (!bySender.has(key)) {
-      bySender.set(key, row);
+  const deduped = dedupeAudienceRows(rows);
+  if (!WHATSAPP_DERIVED_SOURCES.has(source)) return deduped;
+
+  // Implicit (WhatsApp-derived) audiences must never reach the store's own
+  // number (its "message yourself" chat appears in imported history) or anyone
+  // the merchant put on the do-not-reply list. Explicit numbers the merchant
+  // typed or a saved audience they re-approve stay exactly as chosen.
+  const exclusions = await loadAudienceExclusions(database, userId);
+  const kept = [];
+  for (const row of deduped) {
+    const candidates = [row.sender, row.normalized_phone];
+    if (exclusions.ownNumber && candidates.some(value => sameNumber(value, exclusions.ownNumber))) {
+      if (stats) stats.excludedOwnNumber = (stats.excludedOwnNumber || 0) + 1;
       continue;
     }
-    const current = bySender.get(key);
-    bySender.set(key, {
-      ...current,
-      normalized_phone: current.normalized_phone || row.normalized_phone,
-      customer_name: current.customer_name || row.customer_name,
-      evidence_text: current.evidence_text || row.evidence_text,
-      product_name: current.product_name || row.product_name,
-    });
+    if (isCustomerBlocked(exclusions.config, row.sender, row.normalized_phone || '')) {
+      if (stats) stats.excludedDoNotReply = (stats.excludedDoNotReply || 0) + 1;
+      continue;
+    }
+    kept.push(row);
   }
-  return [...bySender.values()];
+  return kept;
+}
+
+const WHATSAPP_DERIVED_SOURCES = new Set(['all', 'conversations', 'keywords']);
+
+function isSendableDirectSender(sender) {
+  // Modern WhatsApp privacy-masked customers are represented by @lid JIDs.
+  // Baileys delivers to these identifiers directly (production campaigns have
+  // sent to them successfully), so excluding them would silently remove most
+  // real customers from campaign previews and sends.
+  return Boolean(sender)
+    && !sender.includes('@g.us')
+    && !sender.includes('@broadcast')
+    && !sender.includes('@newsletter');
+}
+
+// One recipient per real person. A customer can be known by several
+// identifiers across sources (an @lid conversation, the same @lid in imported
+// history that also carries the resolved phone, a phone typed into Excel), so
+// rows are merged whenever they share EITHER the sender JID or the phone.
+// The first row wins as the delivery address (live conversations come first).
+function dedupeAudienceRows(rows = []) {
+  const entries = [];
+  const bySender = new Map();
+  const byPhone = new Map();
+  const merge = (current, row) => ({
+    ...current,
+    normalized_phone: current.normalized_phone || row.normalized_phone,
+    customer_name: current.customer_name || row.customer_name,
+    evidence_text: current.evidence_text || row.evidence_text,
+    product_name: current.product_name || row.product_name,
+  });
+  for (const row of rows) {
+    const sender = String(row?.sender || '').trim();
+    if (!isSendableDirectSender(sender)) continue;
+    const phone = String(row.normalized_phone || '').replace(/\D/g, '');
+    const hits = [...new Set([bySender.get(sender), phone ? byPhone.get(phone) : undefined]
+      .filter(index => index !== undefined))].sort((a, b) => a - b);
+    let index;
+    if (!hits.length) {
+      index = entries.push({ ...row, sender }) - 1;
+    } else {
+      [index] = hits;
+      entries[index] = merge(entries[index], row);
+      // The row links two people we had kept apart: fold the later one in.
+      for (const other of hits.slice(1)) {
+        const absorbed = entries[other];
+        entries[index] = merge(entries[index], absorbed);
+        entries[other] = null;
+        for (const [key, value] of bySender) if (value === other) bySender.set(key, index);
+        for (const [key, value] of byPhone) if (value === other) byPhone.set(key, index);
+      }
+    }
+    bySender.set(sender, index);
+    const mergedPhone = String(entries[index].normalized_phone || '').replace(/\D/g, '');
+    if (phone) byPhone.set(phone, index);
+    if (mergedPhone) byPhone.set(mergedPhone, index);
+  }
+  return entries.filter(Boolean);
+}
+
+function sameNumber(value, ownNumber) {
+  const raw = String(value || '');
+  if (!raw || raw.endsWith('@lid')) return false;
+  const candidate = normalizeNumber(raw);
+  return candidate.length >= 6 && candidate === normalizeNumber(ownNumber);
+}
+
+async function loadAudienceExclusions(database, userId) {
+  const result = await database.query(
+    `SELECT (SELECT config->'doNotReplyList' FROM bot_configs WHERE user_id = $1) AS do_not_reply,
+            (SELECT phone FROM whatsapp_sessions WHERE user_id = $1) AS own_phone`,
+    [userId],
+  );
+  const row = result.rows[0] || {};
+  const list = safeJson(row.do_not_reply, []);
+  return {
+    config: { doNotReplyList: Array.isArray(list) ? list : [] },
+    ownNumber: String(row.own_phone || '').trim(),
+  };
+}
+
+// Where each final (deduplicated) recipient came from, for the merchant-facing
+// count: customers who wrote since the bot was connected, old customers found
+// only in the imported WhatsApp history, and numbers from Excel/manual lists.
+function summarizeAudience(recipients = []) {
+  const breakdown = { live: 0, history: 0, contacts: 0 };
+  for (const row of recipients) {
+    const source = String(row.source || '');
+    if (source === 'conversation' || source === 'keyword_search') breakdown.live += 1;
+    else if (source.startsWith('history_') || source === 'keyword_history') breakdown.history += 1;
+    else breakdown.contacts += 1;
+  }
+  return breakdown;
 }
 
 function createCampaignService({ database = db, getUserBot, scheduleCampaignRecipient = null } = {}) {
@@ -1097,13 +1212,22 @@ function createCampaignService({ database = db, getUserBot, scheduleCampaignReci
   async function preview(userId, campaignId) {
     const campaign = await getOwnedCampaign(database, userId, campaignId);
     const recipients = await resolveAudience(database, userId, safeJson(campaign.audience_rules, {}));
-    return { count: recipients.length, recipients: recipients.slice(0, 100) };
+    return { count: recipients.length, breakdown: summarizeAudience(recipients), recipients: recipients.slice(0, 100) };
   }
 
   async function previewAudience(userId, audienceRules = {}) {
     const rules = normalizeAudienceRules(audienceRules);
-    const recipients = await resolveAudience(database, userId, rules);
-    return { count: recipients.length, recipients: recipients.slice(0, 100) };
+    const stats = {};
+    const recipients = await resolveAudience(database, userId, rules, { stats });
+    return {
+      count: recipients.length,
+      breakdown: summarizeAudience(recipients),
+      excluded: {
+        doNotReply: Number(stats.excludedDoNotReply || 0),
+        ownNumber: Number(stats.excludedOwnNumber || 0),
+      },
+      recipients: recipients.slice(0, 100),
+    };
   }
 
   async function buildSnapshot(client, campaign) {
@@ -1464,9 +1588,11 @@ module.exports = {
   MIN_CAMPAIGN_INTERVAL_SECONDS,
   canonicalize,
   createCampaignService,
+  dedupeAudienceRows,
   normalizeAudienceRules,
   normalizeCampaignMessage,
   normalizePhone,
   resolveAudience,
   snapshotHash,
+  summarizeAudience,
 };

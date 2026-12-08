@@ -172,6 +172,7 @@ function campaignFill(campaign) {
   document.getElementById('campaignKeywordAudienceCount').textContent = '—';
   campaignRenderKeywordTags();
   campaignToggleKeywordOptions();
+  if (source === 'all') void campaignPreviewAll({ silent: true });
   campaignUpdateNumbersCount();
   const mediaKindLabels = { image: 'صورة', video: 'فيديو', document: 'مستند PDF' };
   document.getElementById('campaignMediaList').innerHTML = (campaign.media || []).map(item =>
@@ -521,6 +522,15 @@ function campaignToggleKeywordOptions() {
   document.querySelectorAll('[data-campaign-source-panel]').forEach(panel => {
     panel.hidden = panel.dataset.campaignSourcePanel !== source;
   });
+  campaignPlaceHistoryImport(source);
+}
+
+// One import box (same buttons, same import path) serves both keyword search
+// and "all customers": it is moved into whichever of the two is open.
+function campaignPlaceHistoryImport(source) {
+  const box = document.getElementById('campaignHistoryImport');
+  const slot = document.getElementById(source === 'all' ? 'campaignAllHistorySlot' : 'campaignKeywordHistorySlot');
+  if (box && slot && box.parentNode !== slot && typeof slot.appendChild === 'function') slot.appendChild(box);
 }
 
 function campaignSelectSource(source) {
@@ -529,6 +539,54 @@ function campaignSelectSource(source) {
   document.querySelectorAll('input[name="campaignSource"]').forEach(option => { option.checked = option === input; });
   campaignToggleKeywordOptions();
   campaignMarkDirty();
+  if (source === 'all') void campaignPreviewAll({ silent: true });
+}
+
+function campaignHasOldCustomers(status = campaignHistoryCurrentStatus) {
+  return Number(status?.old_customers_total) > 0 || Number(status?.search_index_conversations_total) > 0;
+}
+
+function campaignRenderAllHistoryHint() {
+  const hint = document.getElementById('campaignAllHistoryHint');
+  if (!hint) return;
+  const status = campaignHistoryCurrentStatus || {};
+  const active = ['starting', 'running'].includes(status.status);
+  if (active) {
+    hint.textContent = 'جارٍ استيراد العملاء القدامى من واتساب. سيتحدث العدد تلقائياً عند انتهاء الاستيراد.';
+  } else if (!campaignHasOldCustomers(status)) {
+    hint.textContent = 'لم يُستورد سجل واتساب القديم لهذا المتجر بعد، لذلك العدد الحالي يشمل فقط من راسل بعد ربط البوت. اضغط «استيراد العملاء القدامى من واتساب» بالأسفل لإضافة كل من راسلك سابقاً.';
+  } else {
+    hint.textContent = `العملاء القدامى المحفوظون من سجل واتساب: ${Number(status.old_customers_total) || Number(status.search_index_conversations_total) || 0}. لتحديث القائمة بمحادثات أحدث اضغط «تحديث العملاء القدامى من واتساب».`;
+  }
+  hint.hidden = false;
+}
+
+async function campaignPreviewAll({ silent = false } = {}) {
+  const count = document.getElementById('campaignAllAudienceCount');
+  const breakdown = document.getElementById('campaignAllAudienceBreakdown');
+  try {
+    if (count) count.textContent = '…';
+    const data = await campaignApi('/api/campaigns/audience/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audienceRules: { source: 'all' } }),
+    });
+    if (count) count.textContent = String(data.count);
+    if (breakdown) {
+      const parts = data.breakdown || {};
+      const excluded = data.excluded || {};
+      const lines = [`منهم ${Number(parts.live) || 0} راسلوا بعد ربط البوت، و${Number(parts.history) || 0} عميل قديم من سجل واتساب`];
+      if (Number(parts.contacts)) lines[0] += `، و${Number(parts.contacts)} من قاعدة العملاء`;
+      const skipped = (Number(excluded.doNotReply) || 0) + (Number(excluded.ownNumber) || 0);
+      if (skipped) lines.push(`استُبعد ${skipped} رقم (رقم المتجر نفسه أو قائمة «لا ترد على»).`);
+      breakdown.textContent = `${lines.join('. ')}${lines.length === 1 ? '.' : ''}`;
+    }
+    campaignRenderAllHistoryHint();
+    if (!silent) campaignFlash(`تم حساب ${data.count} عميل بدون تكرار.`);
+  } catch (error) {
+    if (count) count.textContent = '—';
+    if (!silent) campaignFlash(error.message, true);
+  }
 }
 
 function campaignUpdateNumbersCount() {
@@ -631,6 +689,7 @@ async function campaignPreviewKeywords() {
 }
 
 function campaignRenderHistoryImport(status = {}) {
+  const wasActive = ['starting', 'running'].includes(campaignHistoryCurrentStatus?.status);
   campaignHistoryCurrentStatus = status;
   const active = ['starting', 'running'].includes(status.status);
   const compactChats = Number(status.search_index_conversations_total) || 0;
@@ -661,7 +720,9 @@ function campaignRenderHistoryImport(status = {}) {
   document.getElementById('campaignHistoryChats').textContent = String(visibleChats);
   document.getElementById('campaignHistoryNumbers').textContent = String(visibleNumbers);
   document.getElementById('campaignHistoryMessages').textContent = String(visibleMessages);
-  document.getElementById('campaignHistoryStart').disabled = active;
+  const startButton = document.getElementById('campaignHistoryStart');
+  startButton.disabled = active;
+  startButton.textContent = campaignHasOldCustomers(status) ? 'تحديث العملاء القدامى من واتساب' : 'استيراد العملاء القدامى من واتساب';
   document.getElementById('campaignHistoryFinish').disabled = !active;
   const note = document.getElementById('campaignHistoryNote');
   const qrBox = document.getElementById('campaignHistoryQr');
@@ -697,7 +758,7 @@ function campaignRenderHistoryImport(status = {}) {
       note.textContent = `يستقبل النظام سجل واتساب بوضع القراءة فقط${status.progress ? ` — التقدم المعلن ${status.progress}%` : ''}. تتحدث الأعداد أعلاه من قاعدة البيانات الفعلية، وليست عداداً شكلياً.`;
     }
   } else if (status.status === 'completed') {
-    note.textContent = 'تم حفظ السجل الذي سلّمه واتساب وأصبح قابلاً للبحث. اكتب كلمات البحث واضغط حساب العملاء لعرض الأرقام.';
+    note.textContent = 'تم حفظ السجل الذي سلّمه واتساب: أصبح العملاء القدامى ضمن «كل العملاء»، ورسائلهم قابلة للبحث بالكلمات. راجع العدد قبل اعتماد الحملة.';
   } else if (status.status === 'partial') {
     note.textContent = 'تم حفظ البيانات المستلمة، لكن واتساب لم يرسل إشارة اكتمال السجل. نتائج البحث تشمل المحادثات المحفوظة فقط.';
   } else {
@@ -717,6 +778,10 @@ function campaignRenderHistoryImport(status = {}) {
     campaignHistoryCountdownTimer = null;
   }
   campaignRenderHistoryCountdown();
+  campaignRenderAllHistoryHint();
+  // Old customers just landed: refresh the "all customers" count in place.
+  const allSelected = document.querySelector('input[name="campaignSource"]:checked')?.value === 'all';
+  if (wasActive && !active && allSelected) void campaignPreviewAll({ silent: true });
 }
 
 function campaignRenderHistoryCountdown() {

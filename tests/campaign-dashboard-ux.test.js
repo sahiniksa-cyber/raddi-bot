@@ -350,3 +350,56 @@ test('campaign dashboard script remains syntactically valid', () => {
 test('campaign API surfaces the production error reference instead of a blank generic failure', () => {
   assert.match(js, /رمز الخطأ: \$\{data\.code\}/);
 });
+
+test('"all customers" shows the real count with old WhatsApp customers and offers the existing import', async () => {
+  assert.match(campaignMarkup, /id="campaignAllOptions"[^>]+data-campaign-source-panel="all"/);
+  assert.match(campaignMarkup, /id="campaignAllAudienceCount"/);
+  assert.match(campaignMarkup, /id="campaignAllHistorySlot"/);
+  assert.match(campaignMarkup, /id="campaignHistoryImport"/);
+
+  const node = () => ({ textContent: '', hidden: true, innerHTML: '', style: {}, disabled: false, classList: { toggle() {} } });
+  const nodes = {
+    campaignAllAudienceCount: node(),
+    campaignAllAudienceBreakdown: node(),
+    campaignAllHistoryHint: node(),
+    campaignFlash: node(),
+  };
+  const requests = [];
+  const context = vm.createContext({
+    document: {
+      getElementById: id => nodes[id] || null,
+      querySelector: () => ({ value: 'all' }),
+      querySelectorAll: () => [],
+    },
+    fetch: async (url, options = {}) => {
+      requests.push({ url, body: options.body });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ success: true, count: 7, breakdown: { live: 2, history: 5, contacts: 0 }, excluded: { doNotReply: 1, ownNumber: 1 } }),
+        text: async () => '',
+      };
+    },
+    window: { setTimeout() {}, setInterval() { return 1; }, clearInterval() {}, scrollTo() {} },
+    console,
+  });
+  new vm.Script(js, { filename: 'dashboard/campaigns.js' }).runInContext(context);
+
+  // No old history imported yet → plain Arabic pointer to the import button.
+  vm.runInContext('campaignHistoryCurrentStatus = { status: "not_started" }; campaignRenderAllHistoryHint()', context);
+  assert.equal(nodes.campaignAllHistoryHint.hidden, false);
+  assert.match(nodes.campaignAllHistoryHint.textContent, /لم يُستورد سجل واتساب القديم/);
+  assert.match(nodes.campaignAllHistoryHint.textContent, /استيراد العملاء القدامى من واتساب/);
+
+  await vm.runInContext('campaignPreviewAll({ silent: true })', context);
+  assert.equal(requests[0].url, '/api/campaigns/audience/preview');
+  assert.deepEqual(JSON.parse(requests[0].body), { audienceRules: { source: 'all' } });
+  assert.equal(nodes.campaignAllAudienceCount.textContent, '7');
+  assert.match(nodes.campaignAllAudienceBreakdown.textContent, /2 راسلوا بعد ربط البوت/);
+  assert.match(nodes.campaignAllAudienceBreakdown.textContent, /5 عميل قديم من سجل واتساب/);
+  assert.match(nodes.campaignAllAudienceBreakdown.textContent, /استُبعد 2 رقم/);
+
+  vm.runInContext('campaignHistoryCurrentStatus = { status: "completed", old_customers_total: 5 }; campaignRenderAllHistoryHint()', context);
+  assert.match(nodes.campaignAllHistoryHint.textContent, /المحفوظون من سجل واتساب: 5/);
+});
