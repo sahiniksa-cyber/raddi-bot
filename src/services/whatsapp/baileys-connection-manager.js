@@ -343,6 +343,9 @@ class BaileysConnectionManager extends EventEmitter {
     this.statusSince = Date.now();
     this.lastProbeState = null;
     this.lastDisconnect = null;
+    // WhatsApp's own send-restriction signals (2026-12-09): reach-out
+    // time-lock + new-chat quota. Campaign sending is decided from these.
+    this._sendGuard = { lock: null, cap: null, fetchedAt: 0 };
     this._pairingStartedAt = null;
     this._running = false;
     this._retryTimer = null;
@@ -399,6 +402,64 @@ class BaileysConnectionManager extends EventEmitter {
     } catch (err) {
       return { registered: null, hasMe: null, verifyError: err.message };
     }
+  }
+
+  // ── Send guard (WhatsApp's own restriction counters) ──────────────────
+  recordReachoutLock(lock, source = 'fetch') {
+    const isActive = lock?.isActive === true;
+    this._sendGuard.lock = {
+      isActive,
+      timeEnforcementEnds: lock?.timeEnforcementEnds instanceof Date ? lock.timeEnforcementEnds.toISOString() : (lock?.timeEnforcementEnds || null),
+      enforcementType: lock?.enforcementType || null,
+      at: new Date().toISOString(),
+    };
+    // Baileys logs this at info: surface it loudly — it precedes device removal.
+    this.log(isActive ? 'warn' : 'info', 'send-guard', `reach-out time-lock ${isActive ? 'ACTIVE' : 'cleared'} (${source}) enforcement=${this._sendGuard.lock.enforcementType || '-'} ends=${this._sendGuard.lock.timeEnforcementEnds || '-'}`);
+    this.persistSendGuard().catch(() => {});
+  }
+
+  recordMessageCap(payload, source = 'fetch') {
+    if (!payload || typeof payload !== 'object') return;
+    this._sendGuard.cap = { ...payload, at: new Date().toISOString() };
+    this.log(payload.capping_status && payload.capping_status !== 'NONE' ? 'warn' : 'info', 'send-guard',
+      `new-chat quota (${source}) status=${payload.capping_status || '-'} used=${payload.used_quota ?? '-'}/${payload.total_quota ?? '-'}`);
+    this.persistSendGuard().catch(() => {});
+  }
+
+  /**
+   * Fresh view of WhatsApp's restriction counters. Re-queried from the server
+   * at most every maxAgeMs (default 10 min, the cadence WhatsApp Web uses);
+   * push notifications update it in between. Never throws.
+   */
+  async getSendGuard({ maxAgeMs = 10 * 60 * 1000, force = false } = {}) {
+    const fresh = Date.now() - (this._sendGuard.fetchedAt || 0) < maxAgeMs;
+    if ((force || !fresh) && this.sock && this.ready) {
+      this._sendGuard.fetchedAt = Date.now();
+      try {
+        if (typeof this.sock.fetchAccountReachoutTimelock === 'function') {
+          this.recordReachoutLock(await this.sock.fetchAccountReachoutTimelock(), 'fetch');
+        }
+      } catch (err) { this.log('warn', 'send-guard', `reach-out lock query failed: ${err.message}`); }
+      try {
+        if (typeof this.sock.fetchNewChatMessageCap === 'function') {
+          this.recordMessageCap(await this.sock.fetchNewChatMessageCap(), 'fetch');
+        }
+      } catch (err) { this.log('warn', 'send-guard', `new-chat quota query failed: ${err.message}`); }
+    }
+    return { lock: this._sendGuard.lock, cap: this._sendGuard.cap, fetchedAt: this._sendGuard.fetchedAt };
+  }
+
+  async persistSendGuard() {
+    if (!this.db?.isConfigured?.() || !this.userId || this._historyImport.enabled) return;
+    await this.db.query(
+      `INSERT INTO whatsapp_send_guard (user_id, reachout_lock, new_chat_cap, updated_at)
+       VALUES ($1, $2::jsonb, $3::jsonb, NOW())
+       ON CONFLICT (user_id) DO UPDATE SET
+         reachout_lock = COALESCE(EXCLUDED.reachout_lock, whatsapp_send_guard.reachout_lock),
+         new_chat_cap = COALESCE(EXCLUDED.new_chat_cap, whatsapp_send_guard.new_chat_cap),
+         updated_at = NOW()`,
+      [this.userId, this._sendGuard.lock ? JSON.stringify(this._sendGuard.lock) : null, this._sendGuard.cap ? JSON.stringify(this._sendGuard.cap) : null],
+    );
   }
 
   state() {
@@ -584,6 +645,10 @@ class BaileysConnectionManager extends EventEmitter {
           .catch((err) => {
             this.log('error', 'auth', `creds.update saveCreds FAILED gen=${socketGeneration}: ${err.message}`, err);
           });
+      });
+      sock.ev.on('message-capping.update', (payload) => {
+        if (socketGeneration !== this._socketGeneration) return;
+        this.recordMessageCap(payload, 'notification');
       });
       sock.ev.on('connection.update', (update) => {
         this.handleConnectionUpdate(update, retryCount, socketGeneration).catch((err) => {
@@ -870,6 +935,8 @@ class BaileysConnectionManager extends EventEmitter {
     }
 
     this._lastActivityAt = Date.now(); // any connection.update is proof of life
+
+    if (update.reachoutTimeLock) this.recordReachoutLock(update.reachoutTimeLock, 'notification');
 
     // Linking-path trace: log every connection transition + the scan signal
     // (isNewLogin) so a live scan shows exactly how far pairing got.

@@ -286,6 +286,12 @@ class RuntimeBot {
     return this.connection.client;
   }
 
+  /** WhatsApp's own send restrictions (reach-out lock + new-chat quota), Baileys only. */
+  async getSendGuard(opts) {
+    if (typeof this.connection?.getSendGuard !== 'function') return null;
+    return this.connection.getSendGuard(opts);
+  }
+
   // Live view of the underlying Baileys socket so the outgoing worker's
   // isSocketOpen() guard can inspect ws.readyState. Reading at call time
   // (not capturing) means it never pins a dead socket across reconnects.

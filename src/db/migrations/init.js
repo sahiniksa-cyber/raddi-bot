@@ -1236,6 +1236,20 @@ const statements = [
   `CREATE INDEX IF NOT EXISTS ai_shadow_drafts_user_time_idx
     ON ai_shadow_drafts (user_id, created_at DESC)`,
 
+  // ── Added 2026-12-09: WhatsApp send guard. Last known reach-out time-lock
+  //    and new-chat quota per number, so a campaign never resumes into an
+  //    active lock even after the device was removed and re-linked.
+  `CREATE TABLE IF NOT EXISTS whatsapp_send_guard (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    reachout_lock JSONB,
+    new_chat_cap JSONB,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+
+  `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS guard_resume_at TIMESTAMPTZ`,
+  `ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS guard_reason TEXT`,
+  `ALTER TABLE campaign_recipients ADD COLUMN IF NOT EXISTS send_class TEXT`,
+
   `CREATE INDEX IF NOT EXISTS ai_shadow_drafts_conv_pending_idx
     ON ai_shadow_drafts (user_id, conversation_id, created_at DESC) WHERE human_reply IS NULL`,
 ];
