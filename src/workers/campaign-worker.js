@@ -21,6 +21,81 @@ const {
 } = require('../services/campaigns/smart-segmentation');
 
 const CAMPAIGN_RECOVERY_STALE_MS = Math.max(120000, parseInt(process.env.CAMPAIGN_RECOVERY_STALE_MS || '300000', 10));
+const { evaluateSendGuard, REASON_LABELS_AR: GUARD_LABELS_AR } = require('../services/whatsapp/send-guard');
+
+// ── Send guard tunables (2026-12-09). WhatsApp's own counters decide; these are
+// only the window that defines an "active chat" and the fallback when the
+// counters are unavailable.
+const WARM_WINDOW_HOURS = Math.max(1, parseInt(process.env.CAMPAIGN_WARM_WINDOW_HOURS || '72', 10));
+const COLD_DAILY_FALLBACK = Math.max(0, parseInt(process.env.CAMPAIGN_COLD_DAILY_FALLBACK || '40', 10));
+const DISCONNECT_RECHECK_MS = 15 * 60 * 1000;
+
+function formatRiyadh(date) {
+  try {
+    return new Intl.DateTimeFormat('ar-SA', { timeZone: 'Asia/Riyadh', dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  } catch (_) { return date.toISOString(); }
+}
+
+/**
+ * Pause the campaign for a send-guard reason WITHOUT counting the recipient as
+ * failed (the old code burned every remaining customer as 'failed' while the
+ * number was disconnected — 1,499 customers in production). The recovery loop
+ * resumes it automatically at resumeAt; every send re-checks the guard.
+ */
+async function pauseCampaignForGuard({ database, campaignId, recipientId, reason, resumeAt }) {
+  const label = GUARD_LABELS_AR[reason] || reason;
+  const message = `guard:${reason} — ${label} — يستأنف تلقائياً بعد: ${formatRiyadh(resumeAt)}`;
+  await database.transaction(async (client) => {
+    await client.query(
+      `UPDATE campaigns SET status = 'paused', guard_reason = $2, guard_resume_at = $3, last_error = $4, updated_at = NOW()
+        WHERE id = $1 AND status IN ('approved','scheduled','sending')`,
+      [campaignId, reason, resumeAt, message],
+    );
+    await client.query(
+      `UPDATE campaign_recipients SET status = 'pending', attempts = GREATEST(attempts - 1, 0), last_error = $2, updated_at = NOW()
+        WHERE id = $1 AND status IN ('sending','queued')`,
+      [recipientId, `guard:${reason}`],
+    );
+  });
+  return { paused: true, reason, resumeAt };
+}
+
+/** An active chat = the customer wrote to the store within the warm window. */
+async function isWarmRecipient(database, userId, sender) {
+  if (!sender) return false;
+  const r = await database.query(
+    `SELECT 1 FROM messages
+      WHERE user_id = $1 AND sender = $2 AND direction = 'inbound'
+        AND created_at > NOW() - ($3 * INTERVAL '1 hour')
+      LIMIT 1`,
+    [userId, sender, WARM_WINDOW_HOURS],
+  );
+  return r.rows.length > 0;
+}
+
+async function coldSentToday(database, userId) {
+  const r = await database.query(
+    `SELECT COUNT(*)::int AS n FROM campaign_recipients
+      WHERE user_id = $1 AND status = 'sent' AND send_class = 'cold'
+        AND sent_at >= date_trunc('day', NOW() AT TIME ZONE 'Asia/Riyadh') AT TIME ZONE 'Asia/Riyadh'`,
+    [userId],
+  );
+  return r.rows[0]?.n || 0;
+}
+
+function nextRiyadhMorning(now = new Date()) {
+  // 10:00 Asia/Riyadh (UTC+3, no DST) of the next day.
+  const riyadh = new Date(now.getTime() + 3 * 3600 * 1000);
+  const next = Date.UTC(riyadh.getUTCFullYear(), riyadh.getUTCMonth(), riyadh.getUTCDate() + 1, 7, 0, 0);
+  return new Date(next);
+}
+
+async function loadPersistedGuard(database, userId) {
+  try {
+    const r = await database.query('SELECT reachout_lock, new_chat_cap FROM whatsapp_send_guard WHERE user_id = $1', [userId]);
+    return r.rows[0] ? { lock: r.rows[0].reachout_lock, cap: r.rows[0].new_chat_cap } : null;
+  } catch (_) { return null; }
+}
 
 function providerId(result) {
   return String(result?.key?.id || result?.id?._serialized || result?.id || '').trim();
@@ -43,11 +118,18 @@ async function scheduleNextRecipient(campaignId, { database = db, delay = 0, cam
       [campaignId],
     );
     if (Number(inFlight.rows[0]?.count || 0) > 0) return null;
+    // Active chats first (they do not consume WhatsApp's new-chat quota), then
+    // everyone else in their original order.
     const recipientResult = await client.query(
-      `SELECT id FROM campaign_recipients
-       WHERE campaign_id = $1 AND status = 'pending'
-       ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`,
-      [campaignId],
+      `SELECT r.id FROM campaign_recipients r
+       WHERE r.campaign_id = $1 AND r.status = 'pending'
+       ORDER BY EXISTS (
+         SELECT 1 FROM messages m
+          WHERE m.user_id = r.user_id AND m.sender = r.sender AND m.direction = 'inbound'
+            AND m.created_at > NOW() - ($2 * INTERVAL '1 hour')
+       ) DESC, r.created_at
+       FOR UPDATE OF r SKIP LOCKED LIMIT 1`,
+      [campaignId, WARM_WINDOW_HOURS],
     );
     const recipient = recipientResult.rows[0];
     if (!recipient) {
@@ -81,7 +163,17 @@ async function scheduleNextRecipient(campaignId, { database = db, delay = 0, cam
 async function recoverCampaignDeliveries({ database = db, campaignQueue, staleMs = CAMPAIGN_RECOVERY_STALE_MS } = {}) {
   const queue = campaignQueue || require('../queues/campaign-queue').getCampaignQueue();
   const staleAfterMs = Math.max(120000, Number(staleMs) || CAMPAIGN_RECOVERY_STALE_MS);
-  const summary = { staleSending: 0, missingJobs: 0, scheduled: 0 };
+  const summary = { staleSending: 0, missingJobs: 0, scheduled: 0, resumed: 0 };
+
+  // Auto-resume campaigns the send guard paused, once their resume time came.
+  // The worker re-checks WhatsApp's counters before the very next send, so a
+  // still-active restriction simply pauses it again — nothing is ever burned.
+  const resumed = await database.query(
+    `UPDATE campaigns SET status = 'sending', guard_reason = NULL, guard_resume_at = NULL, last_error = NULL, updated_at = NOW()
+      WHERE status = 'paused' AND guard_reason IS NOT NULL AND guard_resume_at IS NOT NULL AND guard_resume_at <= NOW()
+      RETURNING id`,
+  ).catch(() => ({ rows: [] }));
+  summary.resumed = resumed.rows.length;
 
   const stale = await database.query(
     `UPDATE campaign_recipients r SET status = 'pending',
@@ -129,7 +221,7 @@ async function recoverCampaignDeliveries({ database = db, campaignQueue, staleMs
   return summary;
 }
 
-async function sendMedia(bot, sender, media) {
+async function sendMedia(bot, sender, media, caption = '') {
   const buffer = await fs.readFile(media.storage_path);
   const originalName = normalizeUploadFilename(
     media.original_name,
@@ -139,10 +231,11 @@ async function sendMedia(bot, sender, media) {
     ? String(sender).replace(/@s\.whatsapp\.net$/i, '@c.us')
     : sender;
   if (bot.whatsappEngine === 'baileys') {
+    const cap = String(caption || '').trim();
     const content = media.kind === 'image'
-      ? { image: buffer, mimetype: media.mime_type }
+      ? { image: buffer, mimetype: media.mime_type, ...(cap ? { caption: cap } : {}) }
       : media.kind === 'video'
-        ? { video: buffer, mimetype: media.mime_type }
+        ? { video: buffer, mimetype: media.mime_type, ...(cap ? { caption: cap } : {}) }
         : {
             document: buffer,
             mimetype: media.mime_type,
@@ -369,9 +462,23 @@ async function processCampaignRecipient(job, { database = db, getUserBot } = {})
 
     const bot = await getUserBot(campaign.user_id);
     if (!bot?.client || !bot.connection?.ready || bot.connection?.status !== 'connected') {
-      const error = new Error('WhatsApp is not connected');
-      error.code = 'WHATSAPP_NOT_CONNECTED';
-      throw error;
+      // Disconnected ≠ failed: pause and keep every remaining customer.
+      return await pauseCampaignForGuard({
+        database, campaignId, recipientId, reason: 'disconnected', resumeAt: new Date(Date.now() + DISCONNECT_RECHECK_MS),
+      });
+    }
+
+    // ── WhatsApp send guard: read WhatsApp's OWN lock + new-chat quota. ──
+    const warm = await isWarmRecipient(database, campaign.user_id, recipient.sender);
+    const live = typeof bot.getSendGuard === 'function' ? await bot.getSendGuard({ maxAgeMs: 5 * 60 * 1000 }).catch(() => null) : null;
+    const persisted = (!live || (!live.lock && !live.cap)) ? await loadPersistedGuard(database, campaign.user_id) : null;
+    const guard = evaluateSendGuard({ lock: live?.lock || persisted?.lock, cap: live?.cap || persisted?.cap });
+    if (!guard.allowWarm || (!warm && !guard.allowCold)) {
+      return await pauseCampaignForGuard({ database, campaignId, recipientId, reason: guard.reason, resumeAt: guard.resumeAt });
+    }
+    if (!warm && guard.coldRemaining == null && COLD_DAILY_FALLBACK > 0
+        && await coldSentToday(database, campaign.user_id) >= COLD_DAILY_FALLBACK) {
+      return await pauseCampaignForGuard({ database, campaignId, recipientId, reason: 'cold_daily_fallback', resumeAt: nextRiyadhMorning() });
     }
 
     const mediaResult = await database.query(
@@ -380,14 +487,31 @@ async function processCampaignRecipient(job, { database = db, getUserBot } = {})
     );
     const ids = Array.isArray(recipient.provider_message_ids) ? [...recipient.provider_message_ids] : [];
     let cursor = Number(recipient.media_cursor) || 0;
+    // One message instead of two: a single image/video carries the text as its
+    // caption (halves the messages per customer).
+    const captionMedia = bot.whatsappEngine === 'baileys'
+      && mediaResult.rows.length === 1
+      && ['image', 'video'].includes(mediaResult.rows[0].kind)
+      && String(campaign.message_text || '').trim().length > 0
+      && String(campaign.message_text || '').length <= 1000;
+    if (cursor < mediaResult.rows.length && bot.whatsappEngine === 'baileys') {
+      try {
+        await bot.sock?.sendPresenceUpdate?.('composing', recipient.sender);
+        await new Promise(r => setTimeout(r, 2000 + Math.floor(Math.random() * 3000)));
+      } catch (_) { /* presence is best-effort */ }
+    }
     for (; cursor < mediaResult.rows.length; cursor += 1) {
-      const result = await sendMedia(bot, recipient.sender, mediaResult.rows[cursor]);
+      const result = await sendMedia(bot, recipient.sender, mediaResult.rows[cursor], captionMedia ? campaign.message_text : '');
       const id = providerId(result);
       if (id) ids.push(id);
       await database.query(
         `UPDATE campaign_recipients SET media_cursor = $2, provider_message_ids = $3::jsonb, updated_at = NOW() WHERE id = $1`,
         [recipientId, cursor + 1, JSON.stringify(ids)],
       );
+    }
+    if (captionMedia && !recipient.text_sent) {
+      await database.query(`UPDATE campaign_recipients SET text_sent = TRUE, updated_at = NOW() WHERE id = $1`, [recipientId]);
+      recipient.text_sent = true;
     }
     if (!recipient.text_sent) {
       if (String(campaign.message_text || '').trim()) {
@@ -412,8 +536,8 @@ async function processCampaignRecipient(job, { database = db, getUserBot } = {})
     await recordOutbound(database, campaign, recipient, ids);
     await database.transaction(async client => {
       await client.query(
-        `UPDATE campaign_recipients SET status = 'sent', sent_at = NOW(), last_error = NULL, updated_at = NOW() WHERE id = $1`,
-        [recipientId],
+        `UPDATE campaign_recipients SET status = 'sent', sent_at = NOW(), last_error = NULL, send_class = $2, updated_at = NOW() WHERE id = $1`,
+        [recipientId, warm ? 'warm' : 'cold'],
       );
       await client.query(`UPDATE campaigns SET sent_count = sent_count + 1, updated_at = NOW() WHERE id = $1`, [campaignId]);
     });

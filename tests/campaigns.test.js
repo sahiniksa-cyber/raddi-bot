@@ -670,7 +670,7 @@ test('campaign recovery restores a queued recipient whose Redis job disappeared'
     } }),
   };
   const result = await recoverCampaignDeliveries({ database, campaignQueue: queue, staleMs: 120000 });
-  assert.deepEqual(result, { staleSending: 0, missingJobs: 1, scheduled: 1 });
+  assert.deepEqual(result, { staleSending: 0, missingJobs: 1, scheduled: 1, resumed: 0 });
   assert.equal(added.length, 1);
   assert.equal(added[0].options.jobId, 'campaign-recipient-1');
 });
