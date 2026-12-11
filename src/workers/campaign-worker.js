@@ -468,6 +468,23 @@ async function processCampaignRecipient(job, { database = db, getUserBot } = {})
       });
     }
 
+    // Defense in depth: never send the same campaign twice to one customer,
+    // whatever happened to the recipient list (edits, rebuilds, retries).
+    const already = await database.query(
+      `SELECT 1 FROM messages
+        WHERE user_id = $1 AND direction = 'outbound' AND sender = $2 AND raw_payload->>'campaignId' = $3
+        LIMIT 1`,
+      [campaign.user_id, recipient.sender, String(campaignId)],
+    );
+    if (already.rows.length && !recipient.text_sent && !(Number(recipient.media_cursor) > 0)) {
+      await database.transaction(async (client) => {
+        await client.query(`UPDATE campaign_recipients SET status = 'skipped', last_error = 'already_received', updated_at = NOW() WHERE id = $1`, [recipientId]);
+        await client.query(`UPDATE campaigns SET skipped_count = skipped_count + 1, updated_at = NOW() WHERE id = $1`, [campaignId]);
+      });
+      await scheduleNextRecipient(campaignId, { database, delay: 0 });
+      return { skipped: true, reason: 'already_received' };
+    }
+
     // ── WhatsApp send guard: read WhatsApp's OWN lock + new-chat quota. ──
     const warm = await isWarmRecipient(database, campaign.user_id, recipient.sender);
     const live = typeof bot.getSendGuard === 'function' ? await bot.getSendGuard({ maxAgeMs: 5 * 60 * 1000 }).catch(() => null) : null;

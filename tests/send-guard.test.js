@@ -68,3 +68,12 @@ test('Baileys manager reads WhatsApp\'s lock + quota (cached) and persists them'
   mgr.recordReachoutLock({ isActive: false }, 'notification');
   assert.equal((await mgr.getSendGuard()).lock.isActive, false);
 });
+
+// Production 2026-12-11: the account answered total=0/used=0 NOT_ELIGIBLE —
+// the guard read it as "budget reached" and blocked every resume.
+test('a number the new-chat capping does not apply to is NOT treated as "quota used up"', () => {
+  const g = evaluateSendGuard({ now, cap: { mv_status: 'NOT_ELIGIBLE', ote_status: 'NOT_ELIGIBLE', used_quota: 0, total_quota: 0, capping_status: 'NONE', cycle_end_timestamp: '1', cycle_start_timestamp: '0' } });
+  assert.equal(g.allowCold, true);
+  assert.equal(g.coldRemaining, null, 'unknown → the conservative fallback cap applies');
+  assert.equal(g.reason, null);
+});

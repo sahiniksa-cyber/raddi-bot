@@ -187,3 +187,18 @@ test('recovery auto-resumes a guard-paused campaign when its time comes, and act
   const scheduled = enqueued.find(e => e.campaignId === campaignId);
   assert.equal(scheduled.recipientId, w.rows[0].id, 'the active-chat customer is scheduled first');
 });
+
+test('send-time safeguard: a customer who already received THIS campaign is skipped, never re-sent', async () => {
+  const sender = '966500000077@s.whatsapp.net';
+  const { campaignId, ids } = await makeCampaign(A, { recipients: [sender] });
+  const conv = await seedConversation(db, A, sender).catch(async () => (await db.query('SELECT id FROM conversations WHERE user_id = $1 AND sender = $2', [A, sender])).rows[0].id);
+  await db.query(
+    `INSERT INTO messages (conversation_id, user_id, sender, direction, role, content, status, raw_payload)
+     VALUES ($1, $2, $3, 'outbound', 'assistant', 'عرض', 'sent', jsonb_build_object('campaignId', $4::text))`,
+    [conv, A, sender, String(campaignId)],
+  );
+  const r = await run(campaignId, ids[0]);
+  assert.equal(r.reason, 'already_received');
+  assert.equal(sent.length, 0);
+  assert.equal((await status('campaign_recipients', ids[0])).status, 'skipped');
+});
