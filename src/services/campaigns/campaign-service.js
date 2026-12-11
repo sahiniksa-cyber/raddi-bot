@@ -218,7 +218,38 @@ async function revokeApproval(database, campaign) {
        updated_at = NOW() WHERE id = $1`,
     [campaign.id],
   );
-  await database.query(`DELETE FROM campaign_recipients WHERE campaign_id = $1`, [campaign.id]);
+  // Never forget who already RECEIVED this campaign: an edit after a partial
+  // send used to delete every recipient row, so re-preparing put the customers
+  // who already got the message back in the queue (production 2026-12-11).
+  await database.query(`DELETE FROM campaign_recipients WHERE campaign_id = $1 AND status <> 'sent'`, [campaign.id]);
+}
+
+function digitsKey(value) {
+  const d = String(value || '').replace(/@.*/, '').replace(/\D/g, '');
+  return d.length >= 9 ? d.slice(-9) : null;
+}
+
+/**
+ * Everyone who already received THIS campaign: kept 'sent' rows plus the
+ * outbound message log (covers lists that were wiped before this fix).
+ */
+async function loadAlreadyReceived(client, userId, campaignId) {
+  const [rows, logged] = await Promise.all([
+    client.query(`SELECT sender, normalized_phone FROM campaign_recipients WHERE campaign_id = $1 AND status = 'sent'`, [campaignId]),
+    client.query(
+      `SELECT DISTINCT sender FROM messages
+        WHERE user_id = $1 AND direction = 'outbound' AND raw_payload->>'campaignId' = $2`,
+      [userId, String(campaignId)],
+    ),
+  ]);
+  const senders = new Set();
+  const phones = new Set();
+  for (const r of [...rows.rows, ...logged.rows]) {
+    if (r.sender) senders.add(r.sender);
+    const k = digitsKey(r.normalized_phone) || digitsKey(r.sender);
+    if (k) phones.add(k);
+  }
+  return { senders, phones, keptRows: rows.rows.length };
 }
 
 function buildAudienceWhere(userId, rules = {}) {
@@ -1293,9 +1324,17 @@ function createCampaignService({ database = db, getUserBot, scheduleCampaignReci
           throw badRequest('أحد ملفات الوسائط غير موجود. احذفه وأعد رفعه قبل الاعتماد', 'CAMPAIGN_MEDIA_MISSING');
         }
       }
-      const { snapshot, recipients } = await buildSnapshot(client, campaign);
-      if (!recipients.length) throw badRequest('لم يتم العثور على مستلمين مطابقين');
-      await client.query(`DELETE FROM campaign_recipients WHERE campaign_id = $1`, [campaignId]);
+      const { recipients: audience } = await buildSnapshot(client, campaign);
+      if (!audience.length) throw badRequest('لم يتم العثور على مستلمين مطابقين');
+      await client.query(`DELETE FROM campaign_recipients WHERE campaign_id = $1 AND status <> 'sent'`, [campaignId]);
+      const received = await loadAlreadyReceived(client, userId, campaignId);
+      const recipients = audience.filter((r) => {
+        if (received.senders.has(r.sender)) return false;
+        const k = digitsKey(r.normalized_phone) || digitsKey(r.sender);
+        return !(k && received.phones.has(k));
+      });
+      const alreadyReceived = audience.length - recipients.length;
+      if (!recipients.length) throw badRequest('كل العملاء في هذا الجمهور استلموا هذه الحملة مسبقاً — لا يوجد أحد جديد للإرسال', 'CAMPAIGN_ALL_RECEIVED');
       for (const recipient of recipients) {
         await client.query(
           `INSERT INTO campaign_recipients (
@@ -1308,15 +1347,23 @@ function createCampaignService({ database = db, getUserBot, scheduleCampaignReci
             recipient.confidence, recipient.evidence_message_id, recipient.evidence_text, recipient.source],
         );
       }
+      // The approval covers exactly what is materialized (kept 'sent' rows +
+      // the new pending ones), the same view approve() re-checks.
+      const { snapshot, recipients: materialized } = await buildMaterializedSnapshot(client, campaign);
       const hash = snapshotHash(snapshot);
       const result = await client.query(
         `UPDATE campaigns SET status = 'ready_for_approval', audience_count = $3,
            approved_snapshot_hash = $4, approved_at = NULL, approved_by = NULL, updated_at = NOW()
          WHERE id = $1 AND user_id = $2 RETURNING *`,
-        [campaignId, userId, recipients.length, hash],
+        [campaignId, userId, materialized.length, hash],
       );
-      await audit(client, campaignId, userId, 'approval_requested', { audienceCount: recipients.length, snapshotHash: hash });
-      return { campaign: campaignPublic(result.rows[0]), approval: { audienceCount: recipients.length, snapshotHash: hash } };
+      await audit(client, campaignId, userId, 'approval_requested', {
+        audienceCount: materialized.length, newRecipients: recipients.length, alreadyReceived, snapshotHash: hash,
+      });
+      return {
+        campaign: campaignPublic(result.rows[0]),
+        approval: { audienceCount: materialized.length, newRecipients: recipients.length, alreadyReceived, snapshotHash: hash },
+      };
     });
   }
 

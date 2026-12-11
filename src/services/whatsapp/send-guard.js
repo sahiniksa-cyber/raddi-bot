@@ -51,6 +51,14 @@ function normalizeCap(cap) {
   if (!cap || typeof cap !== 'object') return null;
   const total = Number(cap.total_quota ?? cap.totalQuota);
   const used = Number(cap.used_quota ?? cap.usedQuota);
+  const status = String(cap.capping_status || cap.cappingStatus || 'NONE').toUpperCase();
+  // Production 2026-12-11: an account the new-chat capping does not apply to
+  // answers total=0, used=0, status NONE, NOT_ELIGIBLE, empty cycle. That is
+  // "no WhatsApp counter", NOT "quota used up" — treat it as unknown so the
+  // conservative fallback cap applies instead of blocking every send.
+  const notEligible = String(cap.mv_status || '').toUpperCase() === 'NOT_ELIGIBLE'
+    && String(cap.ote_status || '').toUpperCase() === 'NOT_ELIGIBLE';
+  if (status === 'NONE' && (!(total > 0) || notEligible)) return null;
   return {
     total: Number.isFinite(total) && total >= 0 ? total : null,
     used: Number.isFinite(used) && used >= 0 ? used : null,

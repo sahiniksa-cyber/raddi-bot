@@ -1101,7 +1101,11 @@ async function campaignPrepareApproval() {
     campaignApproval = data.approval;
     campaignUpdateButtons();
     await campaignRenderReview();
-    campaignFlash(`نسخة الاعتماد جاهزة لعدد ${data.approval.audienceCount} مستلم.`);
+    const fresh = Number(data.approval.newRecipients ?? data.approval.audienceCount) || 0;
+    const prior = Number(data.approval.alreadyReceived) || 0;
+    campaignFlash(prior
+      ? `نسخة الاعتماد جاهزة: ${fresh} عميل جديد. ${prior} عميل استلموا هذه الحملة سابقاً ولن تصلهم مرة ثانية.`
+      : `نسخة الاعتماد جاهزة لعدد ${fresh} مستلم.`);
   } catch (error) { campaignFlash(error.message, true); }
 }
 
